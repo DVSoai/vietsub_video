@@ -38,6 +38,26 @@ Chạy lại cùng link thì app dùng lại video, phụ đề và bản dịch
 
 ## Sửa phụ đề
 
+### Tự động ghép giọng và chia phần
+
+Trong tab **Tự động**, có thể chọn **Video trên máy…** hoặc dán link.
+Bật **Tự tạo giọng Việt và tách lời thoại gốc** để chạy VieNeu sau bước dịch.
+Nhập mã giọng VieNeu hoặc để trống dùng giọng mặc định. Cần cài các phụ thuộc
+lồng tiếng bằng `cai_long_tieng_cpu.bat` hoặc `cai_long_tieng_gpu.bat` trước.
+Lần đầu sử dụng có thể cần tải mô hình.
+
+Chọn **Số phần xuất thêm** bằng 4 để nhận bản tổng và bốn phần đã có cùng
+phụ đề, logo, hình và tiếng. Giá trị 1 chỉ xuất bản tổng. Các phần nằm trong
+thư mục riêng có tên hiển thị ở kết quả. Bản tổng và tệp trung gian nằm cạnh video.
+Kiểu chữ, logo và vùng che chữ lấy từ tab **Xuất video**.
+
+Âm thanh từng câu được lưu trong thư mục `<tên phim>_auto` và dùng lại khi
+chạy tiếp. Thay video, nội dung SRT hoặc mã giọng sẽ tạo bản âm thanh khác.
+Bản tổng được dựng lại khi chạy lại, các phần được xuất vào thư mục mới.
+Câu quá dài có thể bị bộ khớp giọng cắt đuôi; xem nhật ký và sửa câu rồi chạy lại.
+Chế độ này dùng một giọng kể xuyên suốt. Tính năng tự nhận diện quảng cáo và
+giao diện web localhost chưa nằm trong phiên bản này.
+
 Bấm **Sửa phụ đề** ở tab Dịch (hoặc ở tab Tự động sau khi chạy xong).
 - Bảng đặt bản dịch cạnh bản gốc. Bấm một câu để xem khung hình có in phụ đề đó.
 - **Đỏ:** câu trống, câu còn chữ gốc, câu chưa dịch, hoặc giờ sai.

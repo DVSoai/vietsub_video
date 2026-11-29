@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QVBoxLayout, QWidget,
+    QCheckBox, QSpinBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QVBoxLayout, QWidget,
 )
 
 from . import srt, theme
@@ -27,7 +27,9 @@ STEPS = [
     ("subs", "Phụ đề có sẵn", "phụ đề Bilibili (cần đăng nhập) — có thì khỏi nghe giọng"),
     ("listen", "Nghe giọng thành phụ đề", "AI nghe tiếng trong video, ghi ra .zh.srt"),
     ("translate", "Dịch sang tiếng Việt", "theo AI, ngôn ngữ và prompt ở tab Dịch"),
+    ("dub", "Tạo giọng Việt", "VieNeu đọc theo phụ đề, tách lời thoại gốc và ghép nhạc nền"),
     ("export", "In phụ đề & xuất MP4", "theo kiểu chữ, che chữ, khung hình ở tab Xuất video"),
+    ("split", "Chia phần", "chia từ bản tổng đã ghép tiếng, phụ đề và logo"),
 ]
 RESULTS = ["Video Vietsub (in phụ đề vào video)", "Chỉ phụ đề tiếng Việt (.vi.srt)"]
 
@@ -44,7 +46,7 @@ class AutoWorker(QThread):
     done = Signal(dict, str)           # kết quả {video, src, vi, out}, lỗi ("" | "stopped" | thông báo)
 
     def __init__(self, link: str, bili, out_dir: str, quality: str, providers, settings, asr: str,
-                 export: dict | None):
+                 export: dict | None, workflow: dict | None = None):
         super().__init__()
         self.link, self.bili, self.out_dir, self.quality = link, bili, out_dir, quality
         self.providers, self.settings, self.asr, self.export = providers, settings, asr, export
@@ -53,6 +55,8 @@ class AutoWorker(QThread):
         self._w = None
         self._ex = None
         self._listen = "wait"
+        self.workflow = dict(workflow or {})
+        self._split = None
 
     def stop(self):
         self._stop.set()
@@ -62,6 +66,8 @@ class AutoWorker(QThread):
             self._w.stop()
         if self._ex:
             self._ex.stop()
+        if self._split:
+            self._split.requestInterruption()
 
     def _check(self):
         if self._stop.is_set():
@@ -77,17 +83,32 @@ class AutoWorker(QThread):
             self._check()
             vi = self._translate(video, res)
             self._check()
+            if self.export is not None and self.workflow.get("dub"):
+                self._dub(video, vi, res)
+            else:
+                self.step.emit("dub", "skip", "không tạo giọng")
+            self._check()
             if self.export is None:
                 self.step.emit("export", "skip", "chỉ cần phụ đề")
             else:
                 self._export(video, vi, res)
+            self._check()
+            if self.export is not None and self.workflow.get("parts", 1) > 1:
+                self._split_video(res)
+            else:
+                self.step.emit("split", "skip", "không chia phần")
             self.done.emit(res, "")
         except _Stopped:
             self.done.emit(res, "stopped")
         except Exception as e:  # noqa: BLE001
-            self.done.emit(res, str(e) or type(e).__name__)
+            self.done.emit(res, "stopped" if self._stop.is_set() else str(e) or type(e).__name__)
 
     def _download(self, res: dict) -> str:
+        if Path(self.link).is_file():
+            video = str(Path(self.link).resolve())
+            res["video"] = video
+            self.step.emit("download", "skip", "dùng video trên máy")
+            return video
         self.step.emit("download", "now", "đang đọc link…")
         url, site = extract(self.link)
         if site == "Bilibili":
@@ -190,6 +211,34 @@ class AutoWorker(QThread):
                 self._listen = "skip"
             self.step.emit("translate", "now", e.get("text", ""))
 
+    def _dub(self, video: str, vi: str, res: dict):
+        from .workflow_audio import narrate
+        self.step.emit("dub", "now", "đang chuẩn bị giọng Việt…")
+        audio = narrate(video, vi, self.workflow.get("voice", ""), self._stop,
+                        self.log.emit, self.progress.emit)
+        self._check()
+        self.export = dict(self.export)
+        self.export["opts"] = replace(self.export["opts"], audio_file=audio, audio_copy=False)
+        res["audio"] = audio
+        self.step.emit("dub", "done", Path(audio).name)
+
+    def _split_video(self, res: dict):
+        from .split_page import SplitWorker
+        self.step.emit("split", "now", "đang chia bản tổng…")
+        worker = SplitWorker(res["out"], self.out_dir, 1, self.workflow["parts"], False)
+        self._split = worker
+        messages = []
+        worker.result.connect(messages.append, Qt.DirectConnection)
+        worker.progress.connect(lambda d, t: self.progress.emit(d * 100 / t), Qt.DirectConnection)
+        self._check()
+        worker.run()
+        self._check()
+        message = messages[-1] if messages else "Không nhận được kết quả chia video"
+        if not message.startswith("Hoàn tất: "):
+            raise RuntimeError(message)
+        res["parts"] = message.removeprefix("Hoàn tất: ")
+        self.step.emit("split", "done", res["parts"])
+
     def _export(self, video: str, vi: str, res: dict):
         from .render import Exporter
         self.step.emit("export", "now", "đang in phụ đề vào video…")
@@ -286,6 +335,9 @@ class AutoPage(QWidget):
         self.ed_link.setPlaceholderText("Link Bilibili, Douyin, Tây Qua, Weibo… hoặc cả đoạn chữ chia sẻ")
         self.btn_paste = btn("Dán", "ghost", "Dán link vừa sao chép")
         lrow = QHBoxLayout(); lrow.setSpacing(8); lrow.addWidget(self.ed_link, 1); lrow.addWidget(self.btn_paste)
+        self.btn_file = btn("Video trên máy…", "ghost")
+        self.btn_file.clicked.connect(self._pick_video)
+        lrow.addWidget(self.btn_file)
         sites = QLabel("Hỗ trợ: " + ", ".join(s.split(" (")[0] for s in SITES) +
                        ". Video Bilibili nhiều phần: dán link có ?p=số phần để chọn phần.")
         sites.setObjectName("hint"); sites.setWordWrap(True)
@@ -302,6 +354,15 @@ class AutoPage(QWidget):
         orow = QHBoxLayout(); orow.setSpacing(8); orow.addWidget(self.ed_out, 1); orow.addWidget(b_out)
         v2.addLayout(qrow)
         v2.addLayout(field("Lưu vào thư mục", orow))
+        self.chk_dub = QCheckBox("Tự tạo giọng Việt và tách lời thoại gốc (VieNeu)")
+        self.chk_dub.setChecked(bool(st.get("dub", False)))
+        self.ed_voice = QLineEdit(st.get("voice", ""))
+        self.ed_voice.setPlaceholderText("Mã giọng VieNeu; để trống dùng giọng mặc định")
+        self.sp_parts = QSpinBox(); self.sp_parts.setRange(1, 100)
+        self.sp_parts.setValue(int(st.get("parts", 1)))
+        v2.addWidget(self.chk_dub)
+        v2.addLayout(field("Giọng đọc", self.ed_voice))
+        v2.addLayout(field("Số phần xuất thêm (1 = chỉ bản tổng)", self.sp_parts))
         # các cài đặt lấy từ tab khác: hiện tóm tắt + nút đi tới
         self.lb_ai = QLabel(); self.lb_ai.setObjectName("hint"); self.lb_ai.setWordWrap(True)
         self.lb_ai.setTextFormat(Qt.RichText)
@@ -395,7 +456,13 @@ class AutoPage(QWidget):
 
     def store_state(self):
         self.cfg["auto"] = {"result": self.cb_result.currentText(), "quality": self.cb_quality.currentText(),
-                            "out_dir": self.ed_out.text().strip()}
+                            "out_dir": self.ed_out.text().strip(), "dub": self.chk_dub.isChecked(),
+                            "voice": self.ed_voice.text().strip(), "parts": self.sp_parts.value()}
+
+    def _pick_video(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Chọn video", "", "Video (*.mp4 *.mkv *.mov *.webm *.flv)")
+        if path:
+            self.ed_link.setText(path)
 
     def _pick_out(self):
         d = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu phim", self.ed_out.text())
@@ -411,7 +478,8 @@ class AutoPage(QWidget):
         if not link:
             return QMessageBox.warning(self, "Thiếu link", "Dán link video vào ô trên cùng.")
         try:
-            extract(link)
+            if not Path(link).is_file():
+                extract(link)
         except ValueError as e:
             return QMessageBox.warning(self, "Link chưa đúng", str(e))
         m = self.main
@@ -431,7 +499,9 @@ class AutoPage(QWidget):
         for r in self.rows.values():
             r.set_state("wait")
         self.worker = AutoWorker(link, m.search_page.bili, out, self.cb_quality.currentText(), providers,
-                                 m.translate_settings(), m.cb_asr.currentData() or "", export)
+                                 m.translate_settings(), m.cb_asr.currentData() or "", export,
+                                 {"dub": self.chk_dub.isChecked(), "voice": self.ed_voice.text().strip(),
+                                  "parts": self.sp_parts.value()})
         self.worker.step.connect(self._on_step)
         self.worker.log.connect(m._log)
         self.worker.progress.connect(lambda p: self.bar.setValue(int(p)))
@@ -504,6 +574,8 @@ class AutoPage(QWidget):
                 lines.append(f"<b>Phụ đề:</b> {Path(res['vi']).name}")
             if res.get("out"):
                 lines.append(f"<b>Video Vietsub:</b> {Path(res['out']).name}")
+            if res.get("parts"):
+                lines.append(f"<b>Các phần:</b> {res['parts']}")
             self.lb_res.setText("<br>".join(lines))
             self.btn_edit.setEnabled(bool(res.get("vi")))
             self.btn_render.setEnabled(bool(res.get("video")))
