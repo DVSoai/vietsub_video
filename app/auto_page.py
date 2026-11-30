@@ -24,7 +24,7 @@ from .sources import SITES, extract
 
 STEPS = [
     ("download", "Tải video", "bản tốt nhất khách được xem, kèm phụ đề có sẵn"),
-    ("subs", "Phụ đề có sẵn", "phụ đề Bilibili (cần đăng nhập) — có thì khỏi nghe giọng"),
+    ("subs", "Phụ đề có sẵn", "phụ đề có sẵn trên Bilibili — có thì khỏi nghe giọng"),
     ("listen", "Nghe giọng thành phụ đề", "AI nghe tiếng trong video, ghi ra .zh.srt"),
     ("translate", "Dịch sang tiếng Việt", "theo AI, ngôn ngữ và prompt ở tab Dịch"),
     ("export", "In phụ đề & xuất MP4", "theo kiểu chữ, che chữ, khung hình ở tab Xuất video"),
@@ -134,7 +134,7 @@ class AutoWorker(QThread):
         else:
             login = getattr(self.bili, "logged_in", lambda: False)()
             self.step.emit("subs", "skip", "video không có phụ đề có sẵn" if login else
-                           "chưa đăng nhập Bilibili nên không lấy được (đăng nhập ở tab Tìm & tải)")
+                           "video không có phụ đề công khai (nếu trên web có phụ đề: đăng nhập Bilibili ở tab Tìm & tải)")
 
     def _translate(self, video: str, res: dict) -> str:
         from .gui import Worker, output_path_for, source_srt_for

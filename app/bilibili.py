@@ -506,15 +506,10 @@ class Bili:
         return {86090: "scanned", 86038: "expired"}.get(code, "wait")
 
     # ---------------------------------------------------------- phụ đề có sẵn (CC / AI)
-    def subtitles(self, bvid: str, cid: int) -> list[SubTrack]:
-        data = self._get("/x/player/wbi/v2", self._sign({"bvid": bvid, "cid": cid}))
-        if data.get("code") != 0:
-            data = self._get("/x/player/v2", {"bvid": bvid, "cid": cid})
-        if data.get("code") != 0:
-            raise BiliError(f"Không lấy được phụ đề (mã {data.get('code')}: {data.get('message')})")
-        d = data.get("data") or {}
+    @staticmethod
+    def _tracks(subs: list) -> list[SubTrack]:
         tracks = []
-        for s in (d.get("subtitle") or {}).get("subtitles") or []:
+        for s in subs or []:
             u = s.get("subtitle_url") or ""
             if not u:
                 continue
@@ -523,11 +518,39 @@ class Bili:
             elif u.startswith("http://"):
                 u = "https://" + u[7:]
             lan = s.get("lan") or "sub"
-            tracks.append(SubTrack(lan, s.get("lan_doc") or lan, u, ai=s.get("type") == 1 or lan.startswith("ai-")))
-        if not tracks and not self.logged_in() and d.get("need_login_subtitle", True):
-            raise BiliError("Bilibili chỉ đưa phụ đề cho tài khoản đã đăng nhập. "
-                            "Bấm “Đăng nhập Bilibili” (quét mã QR bằng app Bilibili) rồi thử lại.")
+            tracks.append(SubTrack(lan, s.get("lan_doc") or lan, u,
+                                   ai=s.get("type") == 1 or s.get("ai_type") == 1 or lan.startswith("ai-")))
         return tracks
+
+    def _dm_view_tracks(self, cid: int) -> list[SubTrack]:
+        """Danh sách phụ đề qua API thông tin bình luận chạy chữ (/x/v2/dm/view).
+
+        Khác /x/player/wbi/v2, API này vẫn trả link phụ đề (kèm auth_key) cho khách CHƯA đăng nhập
+        (gọi thử thật 30/11/2026: 5/5 video có phụ đề đều trả đủ, cả bản người làm lẫn bản AI)."""
+        try:
+            data = self._get("/x/v2/dm/view", {"type": 1, "oid": cid})
+        except Exception:  # noqa: BLE001  (dự phòng: lỗi thì coi như không có)
+            return []
+        if data.get("code") != 0:
+            return []
+        return self._tracks(((data.get("data") or {}).get("subtitle") or {}).get("subtitles"))
+
+    def subtitles(self, bvid: str, cid: int) -> list[SubTrack]:
+        data = self._get("/x/player/wbi/v2", self._sign({"bvid": bvid, "cid": cid}))
+        if data.get("code") != 0:
+            data = self._get("/x/player/v2", {"bvid": bvid, "cid": cid})
+        d = (data.get("data") or {}) if data.get("code") == 0 else {}
+        tracks = self._tracks((d.get("subtitle") or {}).get("subtitles"))
+        if not tracks:                      # chưa đăng nhập (hoặc trình phát không trả): thử đường không cần đăng nhập
+            tracks = self._dm_view_tracks(cid)
+        if tracks:
+            return tracks
+        if data.get("code") != 0:
+            raise BiliError(f"Không lấy được phụ đề (mã {data.get('code')}: {data.get('message')})")
+        if not self.logged_in() and d.get("need_login_subtitle", True):
+            raise BiliError("Video không có phụ đề công khai. Nếu xem trên Bilibili vẫn thấy phụ đề thì cần đăng nhập: "
+                            "bấm “Đăng nhập Bilibili” (quét mã QR bằng app Bilibili) rồi thử lại.")
+        return []
 
     def subtitle_body(self, track: SubTrack) -> list[dict]:
         """Danh sách câu [{'from': giây, 'to': giây, 'content': chữ}, …]"""

@@ -199,7 +199,7 @@ class SubtitleDialog(QDialog):
         self.cb_track = QComboBox(); self.cb_track.setMinimumWidth(320)
         self.status = QLabel(""); self.status.setObjectName("hint"); self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.btn_login = _btn("🔑 Đăng nhập Bilibili", "primary", "Bilibili chỉ đưa phụ đề cho tài khoản đã đăng nhập")
+        self.btn_login = _btn("🔑 Đăng nhập Bilibili", "primary", "Phần lớn video lấy được phụ đề không cần đăng nhập; vài video chỉ hiện phụ đề khi đã đăng nhập")
         self.btn_login.clicked.connect(self._login)
         self.btn_login.setVisible(not bili.logged_in())
         top = QHBoxLayout(); top.setSpacing(8)

@@ -27,7 +27,7 @@ Trang nào cũng có thanh hành động (tiến độ, Dừng, nút chính) ghi
 ## Tự động từ link (một nút)
 
 Bấm **Tự động** ở thanh bên, dán link (Bilibili, Douyin…) rồi bấm **Bắt đầu**. App tự làm lần lượt:
-1. Tải video, kèm phụ đề có sẵn của Bilibili nếu đã đăng nhập.
+1. Tải video, kèm phụ đề có sẵn của Bilibili (không cần đăng nhập với phần lớn video).
 2. Nghe giọng thành phụ đề. Bước này được bỏ qua nếu đã có phụ đề.
 3. Dịch sang tiếng Việt.
 4. In phụ đề vào video, xuất ra `tên.vietsub.mp4`.
@@ -69,7 +69,7 @@ Với Bilibili:
 **Lấy phụ đề có sẵn (Bilibili):**
 - Bấm **📝 Phụ đề** ở một video, hoặc dán link rồi bấm **📝 Lấy phụ đề**. Hộp thoại liệt kê các bản phụ đề của video: bản người đăng làm và bản Bilibili tự tạo bằng AI (ghi rõ "AI"). Xem trước lời thoại, chép chữ, hoặc lưu thành **SRT, VTT, TXT** hay **JSON gốc**. Video nhiều phần thì chọn phần ở ô trên cùng.
 - Tick **Tải kèm phụ đề có sẵn (.srt)** để mỗi phim tải về có thêm `tên.zh.srt` (và các ngôn ngữ khác nếu có). Tab Dịch phụ đề dùng luôn file này, không phải nghe giọng.
-- Bilibili chỉ đưa phụ đề cho **tài khoản đã đăng nhập**. Bấm **🔑 Đăng nhập** ở thẻ Hàng chờ tải, rồi quét mã QR bằng app Bilibili trên điện thoại (hoặc dán cookie `SESSDATA`). Cookie đăng nhập chỉ lưu trong `data/settings.json` và được Windows mã hoá bằng DPAPI. Tài khoản VIP còn tải được 1080P+ và 4K.
+- Phần lớn video lấy được phụ đề **không cần đăng nhập**: app hỏi danh sách phụ đề như trình phát của Bilibili (`/x/v2/dm/view`), gồm cả bản người làm và bản AI. Video nào chỉ hiện phụ đề khi đã đăng nhập thì bấm **🔑 Đăng nhập** ở thẻ Hàng chờ tải, rồi quét mã QR bằng app Bilibili trên điện thoại (hoặc dán cookie `SESSDATA`). Cookie đăng nhập chỉ lưu trong `data/settings.json` và được Windows mã hoá bằng DPAPI. Tài khoản VIP còn tải được 1080P+ và 4K.
 - Chỉ lấy được phụ đề video đã có sẵn. Chữ in cứng trong hình thì không lấy được; khi đó dùng chức năng tạo phụ đề từ video ở tab Dịch phụ đề.
 
 Lưu ý:
