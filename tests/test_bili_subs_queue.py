@@ -36,6 +36,7 @@ MEDIA = os.urandom(3 * 1024 * 1024)          # mỗi luồng 3 MB, gửi chậm 
 RANGES: list[tuple[str, int]] = []           # (đường dẫn, byte bắt đầu) của mọi lần tải luồng
 POLLS = {"n": 0}
 SUB_ZH = [{"from": 0.5, "to": 2.25, "content": "你好"}, {"from": 3, "to": 4.5, "content": "再见"}]
+DM_OPEN = {"on": False}   # /x/v2/dm/view của máy chủ giả có trả phụ đề cho khách hay không
 SUB_AI = [{"from": 0.5, "to": 2.0, "content": "AI 你好"}]
 SUB_EN = [{"from": 0.5, "to": 2.0, "content": "Hello"}]
 VIDEOS = {"BV1SUB000001": 1, "BV1SUB000002": 1, "BV1SUB000003": 1, "BV1MULTI0001": 2}
@@ -117,6 +118,14 @@ class H(BaseHTTPRequestHandler):
                     {"lan": "ai-zh", "lan_doc": "中文（自动生成）", "type": 1, "subtitle_url": f"{BASE}/sub/ai.json"},
                     {"lan": "en-US", "lan_doc": "English", "type": 0, "subtitle_url": f"{BASE}/sub/en.json"}]
             return self._send({"code": 0, "data": {"need_login_subtitle": False, "subtitle": {"subtitles": subs}}})
+        if p == "/x/v2/dm/view":       # như thật: khách vẫn nhận link phụ đề (bật bằng DM_OPEN để thử cả hai trường hợp)
+            if not DM_OPEN["on"]:
+                return self._send({"code": 0, "data": {"subtitle": {"subtitles": []}}})
+            subs = [{"lan": "zh-CN", "lan_doc": "中文（中国）", "type": 0, "ai_type": 0,
+                     "subtitle_url": f"http://127.0.0.1:{PORT}/sub/zh.json?auth_key=1-abc"},
+                    {"lan": "ai-zh", "lan_doc": "中文（自动生成）", "type": 1, "ai_type": 1,
+                     "subtitle_url": f"{BASE}/sub/ai.json?auth_key=1-def"}]
+            return self._send({"code": 0, "data": {"subtitle": {"subtitles": subs}}})
         if p.startswith("/sub/"):
             body = {"zh.json": SUB_ZH, "ai.json": SUB_AI, "en.json": SUB_EN}[p.split("/")[-1]]
             return self._send({"font_size": 0.4, "body": body})
@@ -181,7 +190,21 @@ try:
     g.subtitles("BV1SUB000001", 101); err = ""
 except bl.BiliError as e:
     err = str(e)
-rec("S2", "Khách chưa đăng nhập: báo rõ cần đăng nhập để lấy phụ đề", "đăng nhập" in err, err)
+rec("S2", "Khách chưa đăng nhập, video không có phụ đề công khai: báo rõ có thể cần đăng nhập", "đăng nhập" in err, err)
+
+# ------------------------------------------------------------ S2b khách vẫn lấy được phụ đề qua /x/v2/dm/view
+DM_OPEN["on"] = True
+try:
+    gt = mk().subtitles("BV1SUB000001", 101)
+    gbody = mk().subtitle_body(gt[0]) if gt else []
+    err = ""
+except Exception as e:  # noqa: BLE001
+    gt, gbody, err = [], [], repr(e)
+DM_OPEN["on"] = False
+rec("S2b", "Khách chưa đăng nhập vẫn lấy được phụ đề (đường /x/v2/dm/view như SnapAny), nhận ra bản AI, http→https",
+    [t.lan for t in gt] == ["zh-CN", "ai-zh"] and [t.ai for t in gt] == [False, True]
+    and gt[0].url.startswith("https://") and "auth_key=" in gt[0].url and gbody == SUB_ZH,
+    err or f"{[(t.lan, t.ai, t.url[:30]) for t in gt]}")
 
 # ------------------------------------------------------------ S3 đăng nhập QR
 b = mk()
