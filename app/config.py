@@ -83,8 +83,9 @@ def prompt_text(cfg: dict, name: str | None = None) -> str:
     name = name if name is not None else cfg.get("prompt", NO_PROMPT)
     if not name or name == NO_PROMPT:
         return ""
+    path = name if os.path.isabs(name) else str(data_dir() / "prompts" / name)   # đường dẫn đầy đủ: prompt của dashboard
     try:
-        text = srt.read_text(str(data_dir() / "prompts" / name))
+        text = srt.read_text(path)
     except OSError:
         return ""
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))

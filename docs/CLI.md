@@ -103,6 +103,10 @@ Mặc định ghi vào `<tên>_capcut/goi_y/` (hoặc `--out`):
 - `motifs` là key trong `app/genres.py` (vd `su_ton`, `he_thong`, `gia_heo`); key AI bịa ra bị bỏ.
 - Không tự vẽ ảnh thumbnail: cần key tạo ảnh (vd Gemini), sẽ thêm sau.
 
+### Prompt riêng (`--prompt`)
+
+- `translate --prompt TÊN` đọc `data/prompts/TÊN`; đưa **đường dẫn đầy đủ** thì đọc đúng file đó (dashboard ghép prompt chung + prompt của bộ phim + ghi chú dịch lại vào một file rồi truyền vào). Dòng bắt đầu bằng `#` không gửi cho AI.
+
 ### Key AI (`ai-*`)
 
 - Tên nhà gõ ngắn được: `groq`, `nvidia`, `tùy chỉnh` (khớp phần đầu tên).

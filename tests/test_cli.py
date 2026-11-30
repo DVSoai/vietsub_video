@@ -41,6 +41,7 @@ class H(BaseHTTPRequestHandler):
             STATE["first429"] = False
             return self._send(429, {"error": {"message": "rate limited"}}, {"retry-after": "0.1"})
         sys_msg = next((m["content"] for m in body["messages"] if m.get("role") == "system"), "")
+        STATE.setdefault("systems", []).append(sys_msg)
         if "biên tập viên kênh YouTube" in sys_msg:            # lệnh suggest: trả JSON gợi ý
             STATE["suggest_user"] = body["messages"][-1]["content"]
             sug = {"titles": ["Bái Sư Tôn Tuyệt Sắc, Ta Vô Địch Từ Ngày Đầu", "Quý Bạch Tới Rồi, Cả Tông Môn Run Sợ"],
@@ -128,6 +129,17 @@ except ValueError:
 check("C2 translate thoát 0, ra .vi.srt đủ 3 câu", code == 0 and r and r["cues"] == 3 and vi.exists(), so[-800:] + se[-800:])
 check("C2b stdout chỉ toàn JSON Lines", all_json, so[:400])
 check("C2c có thử lại sau 429", STATE["calls"] >= 2, str(STATE))
+
+# C2e --prompt là đường dẫn đầy đủ: nội dung file (bỏ dòng #) vào hướng dẫn gửi AI
+pf = tmp / "prompt_dashboard.txt"
+pf.write_text("# ghi chú không gửi\nXưng hô huynh muội, giữ tên Hán Việt\n", encoding="utf-8")
+z2 = film / "tap2.zh.srt"
+z2.write_text(zh.read_text(encoding="utf-8"), encoding="utf-8")
+STATE["systems"] = []
+code, so, se = cli("translate", str(z2), "--prompt", str(pf))
+check("C2e translate --prompt <đường dẫn đầy đủ> gửi đúng nội dung prompt (bỏ dòng #)",
+      code == 0 and any("Xưng hô huynh muội" in s for s in STATE["systems"])
+      and not any("ghi chú không gửi" in s for s in STATE["systems"]), so[-300:])
 
 # C3 check: thấy tên sai, --apply sửa file và giữ .bak
 code, so, se = cli("check", str(vi))

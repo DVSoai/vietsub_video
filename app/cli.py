@@ -582,7 +582,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", default="")
     p.add_argument("--only-transcribe", action="store_true", help="chỉ nghe giọng ra .zh.srt, không dịch")
     p.add_argument("--asr", default=None, help='engine nghe giọng ("" = Gemini/Vertex; mặc định theo app)')
-    p.add_argument("--prompt", default=None, help="tên file prompt trong data/prompts")
+    p.add_argument("--prompt", default=None, help="tên file prompt trong data/prompts, hoặc đường dẫn đầy đủ tới file .txt")
     p.add_argument("--glossary", default=None, help='bảng thuật ngữ (mặc định <thư mục phim>/thuat_ngu.json, "" = không dùng)')
     p.add_argument("--batch", type=int, default=None)
     p.add_argument("--threads", type=int, default=None)
