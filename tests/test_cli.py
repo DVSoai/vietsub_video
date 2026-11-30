@@ -193,6 +193,46 @@ code = subprocess.run([sys.executable, "-c", "from app.gui import Worker, output
                       cwd=ROOT, env=ENV, capture_output=True, text=True).returncode
 check("C9 gui/sub_editor vẫn import tên cũ", code == 0)
 
+# C10–C12 dò logo, ảnh xem thử, xuất có ghi đè (video nền nhiễu + logo đứng yên góc trên phải)
+try:
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    lv = film / "logo.mp4"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "nullsrc=s=640x360:r=10,geq=lum='random(1)*255':cb=128:cr=128,"
+                    "drawbox=x=520:y=20:w=90:h=40:color=white:t=4,drawbox=x=535:y=30:w=60:h=20:color=black:t=3",
+                    "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(lv)], check=True, timeout=120)
+    mylogo = film / "mylogo.png"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x2457D6:s=200x80",
+                    "-frames:v", "1", str(mylogo)], check=True, timeout=60)
+    code, so, se = cli("detect-logo", str(lv), "--samples", "16", timeout=180)
+    r = result(so)
+    reg = (r or {}).get("regions") or []
+    hit = any(g["x_pct"] <= 81 and g["x_pct"] + g["w_pct"] >= 95 and g["y_pct"] <= 6 and g["y_pct"] + g["h_pct"] >= 16
+              for g in reg)
+    check("C10 detect-logo tìm ra vùng bao logo đứng yên ở góc trên phải", code == 0 and hit, so[-600:] + se[-300:])
+    ov = film / "ov.json"
+    ov.write_text(json.dumps({"cover": {"mode": "blur", "y_pct": 80, "h_pct": 12, "x_pct": 5},
+                              "regions": reg or [{"x_pct": 78, "y_pct": 0, "w_pct": 20, "h_pct": 22}],
+                              "logo": {"path": str(mylogo), "pos": "tl", "size": 14}}), encoding="utf-8")
+    pdir = film / "prev"
+    code, so, se = cli("preview", str(lv), "--sub", str(vi), "--overrides", str(ov), "--at", "3,7", "--out", str(pdir), timeout=180)
+    r = result(so)
+    files_ok = r and len(r["frames"]) == 2 and all(Path(f[k]).exists() for f in r["frames"] for k in ("raw", "before", "after"))
+    check("C11 preview ra ảnh gốc / trước (khung) / sau, đúng logo và số vùng áp dụng",
+          code == 0 and files_ok and r["applied"]["regions"] >= 1 and r["applied"]["logo"]["pos"] == "tl"
+          and r["applied"]["cover"]["mode"] == "blur", so[-600:] + se[-300:])
+    code, so, se = cli("render", str(lv), str(vi), "--overrides", str(ov), "--out", str(film / "logo.vietsub.mp4"), timeout=300)
+    r = result(so)
+    bad = film / "bad.json"
+    bad.write_text(json.dumps({"logo": {"path": str(film / "khong-co.png")}}), encoding="utf-8")
+    code2, so2, _ = cli("render", str(lv), str(vi), "--overrides", str(bad), "--out", str(film / "x.mp4"))
+    check("C12 render dùng --overrides ra video; logo không tồn tại thì báo lỗi tham số (mã 2)",
+          code == 0 and r and Path(r["out"]).exists() and code2 == 2, f"{code} {code2} {so[-400:]} {se[-300:]}")
+except Exception as e:  # noqa: BLE001
+    for n in ("C10", "C11", "C12"):
+        check(f"{n} dò logo / xem thử / overrides", False, repr(e))
+
 srv.shutdown()
 print(f"{sum(results)}/{len(results)} PASS")
 sys.exit(0 if all(results) else 1)

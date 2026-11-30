@@ -4,7 +4,9 @@
     python -m app.cli download <link> [--out DIR] [--quality "Tối đa 720p"] [--no-subs]
     python -m app.cli translate <video|.srt> [--mode translate|fix] [--asr ENGINE] [--prompt TÊN] ...
     python -m app.cli check <file.vi.srt> [--src file.zh.srt] [--fix-names auto|PATH] [--apply]
-    python -m app.cli render <video> <file.vi.srt> [--out PATH] [--audio FILE]
+    python -m app.cli render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overrides F.json]
+    python -m app.cli detect-logo <video> [--samples 24]
+    python -m app.cli preview <video> [--sub file.vi.srt] [--overrides F.json] [--at 30,95] --out DIR
 
 Giao thức (xem docs/CLI.md): stdout chỉ in JSON Lines, mỗi dòng một object có "type":
 log | progress | event | result | error. Mọi thứ khác (print của thư viện) bị đẩy sang stderr.
@@ -258,7 +260,6 @@ def cmd_check(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
 
 def cmd_render(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     from . import srt
-    from .config import export_settings
     from .render import Exporter
     for f in (a.video, a.sub):
         if not os.path.exists(f):
@@ -266,7 +267,7 @@ def cmd_render(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     dst = a.out or str(Path(a.video).with_name(Path(a.video).stem + ".vietsub.mp4"))
     if os.path.exists(dst) and not a.overwrite:
         raise Failed(f"File đã có: {dst} (thêm --overwrite để ghi đè, hoặc chọn --out khác)", EXIT_USAGE)
-    ex_cfg = export_settings(cfg, audio_file=a.audio or "")
+    ex_cfg = _export_cfg(cfg, a)
     cues = srt.parse(srt.read_text(a.sub))
     ex = Exporter(a.video, cues, ex_cfg["style"], ex_cfg["cover"], ex_cfg["opts"], dst,
                   progress=lambda p, s: out.progress(p, speed=s or ""), log=out.log, look=ex_cfg["look"])
@@ -279,6 +280,66 @@ def cmd_render(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     if not os.path.exists(path):
         raise Failed("Xuất video lỗi (xem log)")
     return {"out": path, "size_mb": round(os.path.getsize(path) / 1e6, 1)}
+
+
+def _export_cfg(cfg: dict, a) -> dict:
+    """Cài đặt xuất của app + ghi đè từ --overrides (nếu có)."""
+    from .config import apply_overrides, export_settings, load_overrides
+    ex = export_settings(cfg, audio_file=getattr(a, "audio", None) or "")
+    try:
+        return apply_overrides(ex, load_overrides(getattr(a, "overrides", None)))
+    except (OSError, ValueError) as e:
+        raise Failed(f"Overrides không dùng được: {e}", EXIT_USAGE)
+
+
+def cmd_detect_logo(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from .detect import detect_logos
+    if not os.path.exists(a.video):
+        raise Failed(f"Không thấy file: {a.video}", EXIT_USAGE)
+    try:
+        return detect_logos(a.video, samples=a.samples, max_regions=a.max, stop=stop.event, log=out.log)
+    except InterruptedError:
+        raise Failed("Đã dừng", EXIT_STOPPED)
+
+
+def cmd_preview(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Ảnh xem thử ở vài thời điểm: raw (gốc), before (khung cam = dải che phụ đề gốc, khung đỏ = vùng logo),
+    after (đã che, đã làm mờ, có phụ đề Việt + logo của bạn — đúng như khi xuất)."""
+    from . import srt
+    from .detect import boxes_filter, still
+    from .render import preview_frame, probe
+    if not os.path.exists(a.video):
+        raise Failed(f"Không thấy file: {a.video}", EXIT_USAGE)
+    if a.sub and not os.path.exists(a.sub):
+        raise Failed(f"Không thấy file: {a.sub}", EXIT_USAGE)
+    ex = _export_cfg(cfg, a)
+    info = probe(a.video)
+    dur = info["duration"] or 0
+    if a.at:
+        try:
+            times = [float(x) for x in a.at.split(",") if x.strip()]
+        except ValueError:
+            raise Failed("--at phải là các số giây, cách nhau dấu phẩy", EXIT_USAGE)
+    else:
+        times = [round(dur * 0.25, 1), round(dur * 0.6, 1)] if dur > 4 else [0.0]
+    cues = srt.parse(srt.read_text(a.sub)) if a.sub else []
+    os.makedirs(a.out, exist_ok=True)
+    boxes = boxes_filter(ex["cover"], ex["look"].regions)
+    frames = []
+    for i, t in enumerate(times, 1):
+        stop.check()
+        p = {k: os.path.join(a.out, f"{k}_{i}.jpg") for k in ("raw", "before", "after")}
+        still(a.video, t, p["raw"])
+        still(a.video, t, p["before"], boxes)
+        preview_frame(a.video, cues, ex["style"], ex["cover"], t, p["after"], info=info, look=ex["look"],
+                      cancel=stop.event)
+        frames.append({"at": t, **p})
+        out.progress(100 * i / len(times))
+    lk = ex["look"]
+    return {"frames": frames, "width": info["w"], "height": info["h"], "duration": dur,
+            "applied": {"cover": {k: getattr(ex["cover"], k) for k in ("mode", "x_pct", "y_pct", "h_pct", "blur")},
+                        "regions": len([r for r in lk.regions if r.enabled]),
+                        "logo": {"path": lk.logo, "pos": lk.logo_pos, "size": lk.logo_size, "opacity": lk.logo_opacity}}}
 
 
 # ====================================================================== khung chạy
@@ -325,11 +386,24 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="mặc định <tên>.vietsub.mp4")
     p.add_argument("--audio", default=None, help="file tiếng thay thế (vd .vi.dub.m4a)")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--overrides", default=None, help="file JSON ghi đè vùng che / vùng logo / logo / kiểu chữ")
+
+    p = sub.add_parser("detect-logo", help="dò logo / watermark đứng yên ở mép khung hình")
+    p.add_argument("video")
+    p.add_argument("--samples", type=int, default=36, help="số khung hình lấy mẫu")
+    p.add_argument("--max", type=int, default=4, help="tối đa số vùng trả về")
+
+    p = sub.add_parser("preview", help="ảnh xem thử trước/sau khi che chữ, làm mờ logo, chèn phụ đề + logo")
+    p.add_argument("video")
+    p.add_argument("--sub", default=None, help="file .vi.srt để in phụ đề vào ảnh 'sau'")
+    p.add_argument("--overrides", default=None)
+    p.add_argument("--at", default="", help="các giây cần chụp, vd 30,95 (mặc định 25% và 60% thời lượng)")
+    p.add_argument("--out", required=True, help="thư mục lưu ảnh")
     return ap
 
 
 COMMANDS = {"info": cmd_info, "download": cmd_download, "translate": cmd_translate,
-            "check": cmd_check, "render": cmd_render}
+            "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview}
 
 
 def main(argv: list[str] | None = None) -> int:
