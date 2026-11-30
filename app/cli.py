@@ -342,6 +342,27 @@ def cmd_preview(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
                         "logo": {"path": lk.logo, "pos": lk.logo_pos, "size": lk.logo_size, "opacity": lk.logo_opacity}}}
 
 
+def cmd_capcut_pack(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Gói CapCut: phụ đề (giãn theo tốc độ), video đã che chưa in phụ đề, nhạc nền, giọng VieNeu, hướng dẫn."""
+    from .capcut_pack import MissingDeps, PackStopped, build_pack, pack_dir_for
+    for f in (a.video, a.sub):
+        if not os.path.exists(f):
+            raise Failed(f"Không thấy file: {f}", EXIT_USAGE)
+    ex = _export_cfg(cfg, a) if not a.no_video else None
+    voice = None if a.voice in (None, "none", "capcut") else ("" if a.voice == "auto" else a.voice)
+    try:
+        return build_pack(a.video, a.sub, a.out or pack_dir_for(a.video), ex_cfg=ex, speed=a.speed,
+                          make_video=not a.no_video, bgm=a.bgm, voice=voice, voice_speed=a.voice_speed,
+                          max_speed=a.max_speed, log=out.log, progress=lambda p, info="": out.progress(p, stage=info),
+                          stop=stop.event)
+    except PackStopped:
+        raise Failed("Đã dừng", EXIT_STOPPED)
+    except MissingDeps as e:
+        raise Failed(str(e), EXIT_CONFIG)
+    except ValueError as e:
+        raise Failed(str(e), EXIT_USAGE)
+
+
 # ====================================================================== khung chạy
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m app.cli", description="Engine vietsub_video chạy không giao diện")
@@ -399,11 +420,25 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--overrides", default=None)
     p.add_argument("--at", default="", help="các giây cần chụp, vd 30,95 (mặc định 25% và 60% thời lượng)")
     p.add_argument("--out", required=True, help="thư mục lưu ảnh")
+
+    p = sub.add_parser("capcut-pack", help="gói kéo-thả vào CapCut: phụ đề, video đã che, nhạc nền, giọng đọc")
+    p.add_argument("video")
+    p.add_argument("sub", help="file .vi.srt")
+    p.add_argument("--out", default=None, help="thư mục gói (mặc định <tên>_capcut cạnh video)")
+    p.add_argument("--speed", type=float, default=1.0, help="tốc độ video, vd 0.8 (phụ đề/giọng/nhạc nền giãn theo)")
+    p.add_argument("--no-video", action="store_true", help="không xuất video đã che (tự che trong CapCut)")
+    p.add_argument("--overrides", default=None, help="vùng che / vùng logo / logo cho video đã che")
+    p.add_argument("--bgm", action="store_true", help="tách nhạc nền bỏ giọng gốc (cần onnxruntime)")
+    p.add_argument("--voice", default="none",
+                   help='"none"/"capcut" = dùng giọng CapCut Pro (mặc định) · "auto" = giọng VieNeu mặc định · id giọng VieNeu')
+    p.add_argument("--voice-speed", type=float, default=1.0, help="tốc độ giọng VieNeu, vd 1.2 = 120%%")
+    p.add_argument("--max-speed", type=float, default=1.35, help="câu dài hơn chỗ trống được đọc nhanh tối đa bao nhiêu")
     return ap
 
 
 COMMANDS = {"info": cmd_info, "download": cmd_download, "translate": cmd_translate,
-            "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview}
+            "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
+            "capcut-pack": cmd_capcut_pack}
 
 
 def main(argv: list[str] | None = None) -> int:

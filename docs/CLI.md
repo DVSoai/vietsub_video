@@ -16,6 +16,7 @@ Muốn đổi cài đặt thì mở app, chỉnh rồi lưu. Key mã hoá DPAPI 
 | `check <file.vi.srt> [--src file.zh.srt] [--fix-names auto\|PATH\|""] [--apply] [--limit N]` | Báo cáo cho cổng duyệt + sửa tên sai | `cues`, `src_cues`, `count_match`, `errors`, `warnings`, `items[]`, `names_fixed[]`, `names_fixed_applied` |
 | `render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overwrite] [--overrides F.json]` | In phụ đề vào video theo tab Xuất video (ghi đè được bằng `--overrides`) | `out`, `size_mb` |
 | `detect-logo <video> [--samples 36] [--max 4]` | Dò logo / watermark **đứng yên** ở mép khung | `regions[{x_pct, y_pct, w_pct, h_pct, start, end, score}]`, `frames`, `note` |
+| `capcut-pack <video> <file.vi.srt> [--speed 0.8] [--no-video] [--overrides F.json] [--bgm] [--voice none\|auto\|<id>] [--voice-speed 1.2] [--out DIR]` | Gói kéo vào CapCut: phụ đề (giãn theo tốc độ), video đã che chưa in phụ đề, nhạc nền, giọng VieNeu, `HUONG_DAN.txt` | `dir`, `files{srt, video, bgm, voice, guide}`, `cues`, `duration` |
 | `preview <video> [--sub vi.srt] [--overrides F.json] [--at 30,95] --out DIR` | Ảnh xem thử để duyệt trước khi xuất | `frames[{at, raw, before, after}]`, `width`, `height`, `applied{cover, regions, logo}` |
 
 Tuỳ chọn chung (đặt **trước** tên lệnh): `--config PATH` (file settings.json khác), `--stop-file PATH` (tạo file này để dừng êm).
@@ -66,6 +67,20 @@ File JSON. Khoá nào không có thì giữ nguyên như cài đặt của app. 
   - `before`: ảnh gốc có **khung cam** (dải che phụ đề gốc) và **khung đỏ** (vùng logo sẽ xoá/làm mờ);
   - `after`: giống hệt khi xuất, tức đã che, đã làm mờ, có phụ đề Việt và logo của bạn.
 
+### Gói CapCut (`capcut-pack`)
+
+Dành cho cách làm "bước cuối xuất trong CapCut". Lệnh **không đụng vào file dự án CapCut** (bản mới mã hoá dự án), chỉ tạo file thường trong thư mục `<tên>_capcut/`:
+
+| File | Khi nào | Ghi chú |
+|---|---|---|
+| `<tên>.vi.srt` | luôn có | thời gian chia cho `--speed` (0.8 → giãn 1,25 lần). CapCut: Văn bản → Nhập phụ đề |
+| `<tên>.capcut.mp4` | trừ khi `--no-video` | đã che phụ đề gốc, làm mờ logo cũ, chèn logo theo cài đặt + `--overrides`, đã đổi tốc độ, **chưa in phụ đề Việt** |
+| `nhac_nen.wav` | `--bgm` | dùng lại `<tên>_long_tieng/instrumental.wav` nếu tab Lồng tiếng đã tách, không thì tách bằng UVR (cần onnxruntime, thiếu thì thoát mã 3) |
+| `giong_viet.wav` | `--voice auto` hoặc id giọng VieNeu | một file dài bằng video, mỗi câu nằm đúng thời điểm (đọc nhanh tối đa `--max-speed` nếu không vừa). `--voice-speed 1.2` = 120% như tool CapCut. Thiếu VieNeu thì thoát mã 3 |
+| `HUONG_DAN.txt` | luôn có | các bước kéo vào CapCut. Mặc định hướng dẫn dùng **Text to speech của CapCut Pro** (chọn tất cả phụ đề → chọn giọng) |
+
+Mọi file bắt đầu từ giây 0, nên kéo vào timeline ở 0:00 là khớp với nhau.
+
 ## Giao thức đầu ra (protocol 1)
 
 stdout **chỉ** có JSON Lines (UTF-8), mỗi dòng một object, luôn có `type` và `ts` (giây Unix):
@@ -114,6 +129,7 @@ python -m app.cli render D:\phim\quy-bach\tap1130.mp4 D:\phim\quy-bach\tap1130.v
 - `app/checks.py`: `problems()`, `check_cues()`, bảng tên sai, dùng chung với bảng sửa phụ đề.
 - `app/detect.py`: `detect_logos()` (dò logo đứng yên theo đoạn thời gian), `boxes_filter()` / `still()` cho ảnh xem thử.
 - `config.apply_overrides()`: áp `--overrides` lên cài đặt xuất của app.
+- `app/capcut_pack.py`: `build_pack()` cho Gói CapCut (dùng chung với nút “Gói CapCut” ở tab Xuất video).
 - Test: `python tests/run_check.py tests/test_cli.py`.
 
 Chưa có lệnh lồng tiếng (`dub`): bước này cần người duyệt nhân vật và giọng giữa chừng, sẽ thêm sau.

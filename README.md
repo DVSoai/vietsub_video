@@ -164,6 +164,19 @@ Thẻ **Khung hình, màu & âm thanh** (kiểu CapCut): tốc độ video, khun
 `python -m app.cli info | download | translate | check | render` — dùng chung cài đặt với app, in kết quả dạng JSON từng dòng.
 Chi tiết lệnh, mã thoát và cách dừng: [docs/CLI.md](docs/CLI.md). Dashboard quản lý job: [admin_vietsub_video](https://github.com/DVSoai/admin_vietsub_video).
 
+## Gói CapCut (xuất bước cuối trong CapCut)
+
+Ở tab **Xuất video**, bấm **📦 Gói CapCut** thay vì *Xuất video*. App tạo thư mục `<tên>_capcut/` cạnh video, chỉ việc kéo vào CapCut:
+- **phụ đề Việt** `.vi.srt`: nếu chọn tốc độ (vd **0.8** như nhiều người hay giảm), thời gian phụ đề tự giãn theo;
+- **video đã che** phụ đề Trung và logo cũ, đã chèn logo của bạn, **chưa in phụ đề Việt**: khỏi phải nhân đôi lớp + Blur + Mask trong CapCut;
+- **nhạc nền** đã bỏ giọng gốc (tuỳ chọn);
+- **giọng đọc**:
+  - **giọng CapCut Pro** (mặc định): trong CapCut chọn tất cả phụ đề → Text to speech → chọn giọng, vd “Cô gái hoạt ngôn”;
+  - hoặc **giọng VieNeu tạo sẵn** `giong_viet.wav`, dài bằng video, mỗi câu đúng chỗ, chỉnh được tốc độ như 120%;
+- `HUONG_DAN.txt` ghi từng bước.
+
+Mọi file bắt đầu từ 0:00. App **không sửa file dự án CapCut** nên CapCut cập nhật bản nào cũng không hỏng. Dòng lệnh: `python -m app.cli capcut-pack` (xem [docs/CLI.md](docs/CLI.md)).
+
 ## Ghi chú
 
 - **Vertex AI:** chọn mục "Vertex AI (API key)", dán API key lấy ở Google Cloud console, mục APIs & Services > Credentials (key của chế độ Express cũng dùng được). Vertex không có lệnh liệt kê model bằng API key, nên bạn tự gõ tên model, ví dụ `gemini-2.5-flash`. App tự xin tắt bộ lọc an toàn để cảnh đánh nhau không bị chặn nhầm; nếu tài khoản không cho phép thì app tự gửi lại với bộ lọc mặc định. 

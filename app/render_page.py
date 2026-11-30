@@ -306,8 +306,12 @@ class RenderPage(QWidget):
         self.btn_open = _btn("Mở thư mục", "ghost")
         self.btn_stop = _btn("■  Dừng", "danger"); self.btn_stop.setEnabled(False)
         self.btn_export = _btn("⬇   Xuất video", "primary")
+        self.btn_pack = _btn("📦  Gói CapCut", None)
+        self.btn_pack.setToolTip("Không in phụ đề vào video: tạo thư mục kéo vào CapCut (phụ đề, video đã che, "
+                                 "nhạc nền, giọng đọc) để xuất ở CapCut")
         crow = QHBoxLayout(); crow.setSpacing(8)
-        crow.addWidget(self.lb_state, 1); crow.addWidget(self.btn_open); crow.addWidget(self.btn_stop); crow.addWidget(self.btn_export)
+        crow.addWidget(self.lb_state, 1); crow.addWidget(self.btn_open); crow.addWidget(self.btn_stop)
+        crow.addWidget(self.btn_pack); crow.addWidget(self.btn_export)
         av.addLayout(brow); av.addLayout(crow)
 
         root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(14)
@@ -320,6 +324,7 @@ class RenderPage(QWidget):
         self.btn_out.clicked.connect(self._pick_out)
         self.btn_open.clicked.connect(self._open_folder)
         self.btn_export.clicked.connect(self._export)
+        self.btn_pack.clicked.connect(self._capcut_pack)
         self.btn_stop.clicked.connect(self._stop)
         self.cb_preset.activated.connect(self._apply_preset)
         self.btn_fit.clicked.connect(self._fit_to_cover)
@@ -649,6 +654,14 @@ class RenderPage(QWidget):
             self.ed_out.setText(f if f.lower().endswith(".mp4") else f + ".mp4")
 
     def _open_folder(self):
+        from .capcut_pack import pack_dir_for
+        pack = getattr(self, "pack_dir", "")
+        if pack and self.video and pack == pack_dir_for(self.video) and os.path.isdir(pack):
+            if sys.platform == "win32":
+                os.startfile(pack)  # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", pack])
+            return
         target = self.ed_out.text() or self.video
         if not target:
             return
@@ -745,6 +758,47 @@ class RenderPage(QWidget):
         self.main_log(f"━━ Xuất video: {Path(self.video).name} + {Path(self.sub_path).name} → {out}")
         self.exporter.start()
 
+    def _capcut_pack(self):
+        from .capcut_dialog import PackDialog, PackThread
+        from .capcut_pack import pack_dir_for
+        if not self.video or not self.info:
+            return QMessageBox.warning(self, "Thiếu video", "Chưa chọn video")
+        if not self.sub_path or not self.cues:
+            return QMessageBox.warning(self, "Thiếu phụ đề", "Chưa chọn file phụ đề .srt (bản tiếng Việt)")
+        dlg = PackDialog(self, self.cfg.get("capcut_pack", {}))
+        if dlg.exec() != PackDialog.Accepted:
+            return
+        opts = dlg.options()
+        self.cfg["capcut_pack"] = opts
+        self.store_state(); self.save_cfg()
+        ex = {"style": self._style(), "cover": self._cover(), "opts": self._opts(), "look": self._look()}
+        out_dir = pack_dir_for(self.video)
+        th = PackThread(self.video, self.sub_path, out_dir, ex, opts)
+        th.progress.connect(lambda p, info: (self.bar.setValue(int(p)), self.lb_pct.setText(f"{p:.0f}%"),
+                                             self._state(f"Đang tạo gói CapCut · {info}…")))
+        th.log.connect(self.main_log)
+        th.done.connect(self._on_pack_done)
+        self.exporter = th
+        th.ex = th                      # _stop() gọi self.exporter.ex.stop()
+        self._t0 = time.monotonic()
+        self._running(True)
+        self._state("Đang tạo gói CapCut…")
+        self.main_log(f"━━ Gói CapCut: {Path(self.video).name} + {Path(self.sub_path).name} → {out_dir}")
+        th.start()
+
+    def _on_pack_done(self, res: dict, err: str):
+        self._running(False)
+        if err == "stopped":
+            self._state("Đã dừng tạo gói CapCut.")
+        elif err:
+            self._state(f"✖ {err}", err=True)
+            self.main_log(f"  ✖ {err}")
+        else:
+            self.bar.setValue(100); self.lb_pct.setText("100%")
+            self.pack_dir = res.get("dir", "")
+            self._state(f"✔ Gói CapCut xong → {res.get('dir')} (mở HUONG_DAN.txt để xem cách kéo vào CapCut)")
+            self.main_log(f"  ✔ Gói CapCut: {', '.join(Path(p).name for p in res.get('files', {}).values())}")
+
     def _on_progress(self, pct: float, speed: str):
         self.bar.setValue(int(pct))
         self.lb_pct.setText(f"{pct:.0f}%")
@@ -775,6 +829,7 @@ class RenderPage(QWidget):
 
     def _running(self, on: bool):
         self.btn_export.setEnabled(not on)
+        self.btn_pack.setEnabled(not on)
         self.btn_stop.setEnabled(on)
         self.drop.setEnabled(not on)
         if on:
