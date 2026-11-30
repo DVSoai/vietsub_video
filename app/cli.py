@@ -7,6 +7,8 @@
     python -m app.cli render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overrides F.json]
     python -m app.cli detect-logo <video> [--samples 24]
     python -m app.cli preview <video> [--sub file.vi.srt] [--overrides F.json] [--at 30,95] --out DIR
+    python -m app.cli capcut-pack <video> <file.vi.srt> [--speed 0.8] [--voice none|auto] [--bgm]
+    python -m app.cli suggest <file.vi.srt> [--video V] [--examples "tiêu đề cũ|…"] [--frames 8]
 
 Giao thức (xem docs/CLI.md): stdout chỉ in JSON Lines, mỗi dòng một object có "type":
 log | progress | event | result | error. Mọi thứ khác (print của thư viện) bị đẩy sang stderr.
@@ -363,6 +365,35 @@ def cmd_capcut_pack(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
         raise Failed(str(e), EXIT_USAGE)
 
 
+def cmd_suggest(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Gợi ý đăng YouTube: tiêu đề, mô tả, hashtag, chữ + prompt thumbnail (AI) và khung hình đẹp (không cần AI)."""
+    from .capcut_pack import pack_dir_for
+    from .config import make_providers
+    from .providers import ProviderError
+    from .suggest import SuggestStopped, build_suggest
+    for f in [a.sub] + ([a.video] if a.video else []):
+        if not os.path.exists(f):
+            raise Failed(f"Không thấy file: {f}", EXIT_USAGE)
+    providers = None
+    if not a.no_ai:
+        try:
+            providers = make_providers(cfg)
+        except ProviderError as e:
+            raise Failed(str(e), EXIT_CONFIG)
+    ex = _export_cfg(cfg, a) if (a.video and a.overrides) else None
+    out_dir = a.out or (os.path.join(pack_dir_for(a.video), "goi_y") if a.video
+                        else str(Path(a.sub).with_name(Path(a.sub).name.split(".")[0] + "_goi_y")))
+    examples = [x.strip() for x in (a.examples or "").split("|") if x.strip()]
+    try:
+        return build_suggest(a.sub, out_dir, providers, video=a.video or "", frames=0 if a.no_frames else a.frames,
+                             ex_cfg=ex, examples=examples, note=a.note or "", log=out.log,
+                             progress=lambda p, info="": out.progress(p, stage=info), stop=stop.event)
+    except SuggestStopped:
+        raise Failed("Đã dừng", EXIT_STOPPED)
+    except ValueError as e:
+        raise Failed(str(e), EXIT_USAGE)
+
+
 # ====================================================================== khung chạy
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m app.cli", description="Engine vietsub_video chạy không giao diện")
@@ -433,12 +464,23 @@ def _parser() -> argparse.ArgumentParser:
                    help='"none"/"capcut" = dùng giọng CapCut Pro (mặc định) · "auto" = giọng VieNeu mặc định · id giọng VieNeu')
     p.add_argument("--voice-speed", type=float, default=1.0, help="tốc độ giọng VieNeu, vd 1.2 = 120%%")
     p.add_argument("--max-speed", type=float, default=1.35, help="câu dài hơn chỗ trống được đọc nhanh tối đa bao nhiêu")
+
+    p = sub.add_parser("suggest", help="gợi ý đăng YouTube: tiêu đề, mô tả, hashtag, prompt thumbnail, khung hình đẹp")
+    p.add_argument("sub", help="file .vi.srt của tập")
+    p.add_argument("--video", default=None, help="video để chọn khung hình đẹp")
+    p.add_argument("--out", default=None, help="thư mục lưu (mặc định <tên>_capcut/goi_y cạnh video)")
+    p.add_argument("--frames", type=int, default=8, help="số khung hình đẹp")
+    p.add_argument("--no-frames", action="store_true")
+    p.add_argument("--no-ai", action="store_true", help="chỉ chọn khung hình, không gọi AI")
+    p.add_argument("--overrides", default=None, help="che phụ đề gốc / logo cũ trên khung hình (như render)")
+    p.add_argument("--examples", default="", help="tiêu đề cũ của kênh để bắt chước, cách nhau dấu |")
+    p.add_argument("--note", default="", help="ghi chú cho AI (vd: nhấn mạnh sư tôn)")
     return ap
 
 
 COMMANDS = {"info": cmd_info, "download": cmd_download, "translate": cmd_translate,
             "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
-            "capcut-pack": cmd_capcut_pack}
+            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest}
 
 
 def main(argv: list[str] | None = None) -> int:
