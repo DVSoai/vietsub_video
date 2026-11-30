@@ -262,6 +262,14 @@ except Exception as e:  # noqa: BLE001
     check("C13 suggest", False, repr(e))
     check("C13b suggest không có key AI", False, "bỏ qua")
 
+# C14 episodes: link trang khác Bilibili = 1 tập (không gọi mạng); sai link -> thoát 2
+code, so, se = cli("episodes", "https://www.douyin.com/video/7300000000000000000")
+r = result(so)
+check("C14 episodes: link Douyin -> 1 tập, giữ nguyên link",
+      code == 0 and r and r["count"] == 1 and r["episodes"][0]["url"].startswith("https://www.douyin.com/video/"), so[-300:] + se[-200:])
+code, so, se = cli("episodes", "không phải link")
+check("C14b episodes: không có link -> thoát 2", code == 2, f"{code}")
+
 srv.shutdown()
 print(f"{sum(results)}/{len(results)} PASS")
 sys.exit(0 if all(results) else 1)
