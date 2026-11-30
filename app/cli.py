@@ -6,10 +6,12 @@
     python -m app.cli translate <video|.srt> [--mode translate|fix] [--asr ENGINE] [--prompt TÊN] ...
     python -m app.cli check <file.vi.srt> [--src file.zh.srt] [--fix-names auto|PATH] [--apply]
     python -m app.cli render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overrides F.json]
+    python -m app.cli cut <video> --remove "10:25-hết" [--srt F]...
     python -m app.cli detect-logo <video> [--samples 24]
     python -m app.cli preview <video> [--sub file.vi.srt] [--overrides F.json] [--at 30,95] --out DIR
     python -m app.cli capcut-pack <video> <file.vi.srt> [--speed 0.8] [--voice none|auto] [--bgm]
     python -m app.cli suggest <file.vi.srt> [--video V] [--examples "tiêu đề cũ|…"] [--frames 8]
+    python -m app.cli ask --system-file S.txt --user-file U.txt
     python -m app.cli ai-keys | ai-key-add <key> [--provider auto] | ai-key-set <nhà> [--enable] [--remove N] | ai-key-test [nhà]
 
 Giao thức (xem docs/CLI.md): stdout chỉ in JSON Lines, mỗi dòng một object có "type":
@@ -311,6 +313,26 @@ def cmd_render(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     return {"out": path, "size_mb": round(os.path.getsize(path) / 1e6, 1)}
 
 
+def cmd_cut(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Bỏ đoạn không phải nội dung phim (vd giới thiệu phim khác ở cuối) → <tên>_cat.mp4 + phụ đề đã dời giờ."""
+    from .config import export_settings
+    from .cutter import cut
+    if not os.path.exists(a.video):
+        raise Failed(f"Không thấy file: {a.video}", EXIT_USAGE)
+    subs = [s for s in a.srt if s] if a.srt else None
+    for s in subs or []:
+        if not os.path.exists(s):
+            raise Failed(f"Không thấy file: {s}", EXIT_USAGE)
+    enc = export_settings(cfg)["opts"].encoder
+    try:
+        return cut(a.video, a.remove, subs, encoder=enc, log=out.log,
+                   progress=lambda p: out.progress(p), stop=stop.event)
+    except ValueError as e:
+        raise Failed(str(e), EXIT_USAGE)
+    except InterruptedError:
+        raise Failed("Đã dừng", EXIT_STOPPED)
+
+
 def _export_cfg(cfg: dict, a) -> dict:
     """Cài đặt xuất của app + ghi đè từ --overrides (nếu có)."""
     from .config import apply_overrides, export_settings, load_overrides
@@ -390,6 +412,37 @@ def cmd_capcut_pack(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
         raise Failed(str(e), EXIT_CONFIG)
     except ValueError as e:
         raise Failed(str(e), EXIT_USAGE)
+
+
+def cmd_ask(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Hỏi AI một câu bằng key đã lưu (dashboard dùng cho ô chat của job). Lần lượt thử các key đến khi được."""
+    import random
+    from .config import make_providers
+    from .providers import ProviderError, strip_thinking
+    try:
+        system = Path(a.system_file).read_text(encoding="utf-8-sig") if a.system_file else ""
+        user = Path(a.user_file).read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise Failed(f"Không đọc được file: {e}", EXIT_USAGE)
+    try:
+        provs = make_providers(cfg)
+    except ProviderError as e:
+        raise Failed(str(e), EXIT_CONFIG)
+    random.shuffle(provs)
+    errors = []
+    for p in provs[:6]:
+        stop.check()
+        p.timeout = a.timeout
+        try:
+            text = strip_thinking(p.chat(system, user) or "").strip()
+            if text:
+                return {"text": text, "provider": p.label.split(" · key")[0]}
+            errors.append(f"{p.label}: trả lời rỗng")
+        except Exception as e:  # noqa: BLE001
+            from .ai_keys import friendly_error
+            errors.append(f"{p.label.split(' · key')[0]}: {friendly_error(e, p.api_key)}")
+            out.log(f"⚠ {errors[-1]} — thử key khác")
+    raise Failed("AI không trả lời được: " + "; ".join(errors[-3:]))
 
 
 def cmd_suggest(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
@@ -561,7 +614,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", default="")
     p.add_argument("--only-transcribe", action="store_true", help="chỉ nghe giọng ra .zh.srt, không dịch")
     p.add_argument("--asr", default=None, help='engine nghe giọng ("" = Gemini/Vertex; mặc định theo app)')
-    p.add_argument("--prompt", default=None, help="tên file prompt trong data/prompts")
+    p.add_argument("--prompt", default=None, help="tên file prompt trong data/prompts, hoặc đường dẫn đầy đủ tới file .txt")
     p.add_argument("--glossary", default=None, help='bảng thuật ngữ (mặc định <thư mục phim>/thuat_ngu.json, "" = không dùng)')
     p.add_argument("--batch", type=int, default=None)
     p.add_argument("--threads", type=int, default=None)
@@ -584,6 +637,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--audio", default=None, help="file tiếng thay thế (vd .vi.dub.m4a)")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--overrides", default=None, help="file JSON ghi đè vùng che / vùng logo / logo / kiểu chữ")
+
+    p = sub.add_parser("cut", help="bỏ đoạn không phải nội dung phim → <tên>_cat.mp4 + phụ đề đã dời giờ")
+    p.add_argument("video")
+    p.add_argument("--remove", required=True, help='đoạn cần bỏ, vd "10:25-hết" hoặc "0-0:05, 10:25-hết"')
+    p.add_argument("--srt", action="append", default=[],
+                   help="phụ đề cần dời giờ (lặp lại được; mặc định: mọi <tên>.<ngôn ngữ>.srt cạnh video)")
 
     p = sub.add_parser("detect-logo", help="dò logo / watermark đứng yên ở mép khung hình")
     p.add_argument("video")
@@ -621,7 +680,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--examples", default="", help="tiêu đề cũ của kênh để bắt chước, cách nhau dấu |")
     p.add_argument("--note", default="", help="ghi chú cho AI (vd: nhấn mạnh sư tôn)")
 
-    sub.add_parser("ai-keys", help="danh sách nhà cung cấp AI + key đã lưu (chỉ 4 ký tự cuối) + link lấy key miễn phí")
+    p = sub.add_parser("ask", help="hỏi AI một câu bằng key đã lưu (ô chat của dashboard)")
+    p.add_argument("--system-file", default="", help="file .txt chứa hướng dẫn hệ thống")
+    p.add_argument("--user-file", required=True, help="file .txt chứa câu hỏi")
+    p.add_argument("--timeout", type=float, default=90, help="giây chờ mỗi lần gọi")
+
+    sub.add_parser("ai-keys",help="danh sách nhà cung cấp AI + key đã lưu (chỉ 4 ký tự cuối) + link lấy key miễn phí")
 
     p = sub.add_parser("ai-key-add", help="thêm key, kiểm tra rồi lưu + bật")
     p.add_argument("key", nargs="?", default="", help="API key (mỗi lần một key)")
@@ -645,7 +709,7 @@ def _parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"info": cmd_info, "episodes": cmd_episodes, "download": cmd_download, "translate": cmd_translate,
             "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
-            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest,
+            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest, "cut": cmd_cut, "ask": cmd_ask,
             "ai-keys": cmd_ai_keys, "ai-key-add": cmd_ai_key_add, "ai-key-set": cmd_ai_key_set,
             "ai-key-test": cmd_ai_key_test}
 

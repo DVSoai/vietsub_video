@@ -41,6 +41,9 @@ class H(BaseHTTPRequestHandler):
             STATE["first429"] = False
             return self._send(429, {"error": {"message": "rate limited"}}, {"retry-after": "0.1"})
         sys_msg = next((m["content"] for m in body["messages"] if m.get("role") == "system"), "")
+        STATE.setdefault("systems", []).append(sys_msg)
+        if sys_msg.startswith("TEST-ASK"):
+            return self._send(200, {"choices": [{"message": {"content": "<think>nghĩ</think>Trả lời: " + body["messages"][-1]["content"]}}]})
         if "biên tập viên kênh YouTube" in sys_msg:            # lệnh suggest: trả JSON gợi ý
             STATE["suggest_user"] = body["messages"][-1]["content"]
             sug = {"titles": ["Bái Sư Tôn Tuyệt Sắc, Ta Vô Địch Từ Ngày Đầu", "Quý Bạch Tới Rồi, Cả Tông Môn Run Sợ"],
@@ -128,6 +131,17 @@ except ValueError:
 check("C2 translate thoát 0, ra .vi.srt đủ 3 câu", code == 0 and r and r["cues"] == 3 and vi.exists(), so[-800:] + se[-800:])
 check("C2b stdout chỉ toàn JSON Lines", all_json, so[:400])
 check("C2c có thử lại sau 429", STATE["calls"] >= 2, str(STATE))
+
+# C2e --prompt là đường dẫn đầy đủ: nội dung file (bỏ dòng #) vào hướng dẫn gửi AI
+pf = tmp / "prompt_dashboard.txt"
+pf.write_text("# ghi chú không gửi\nXưng hô huynh muội, giữ tên Hán Việt\n", encoding="utf-8")
+z2 = film / "tap2.zh.srt"
+z2.write_text(zh.read_text(encoding="utf-8"), encoding="utf-8")
+STATE["systems"] = []
+code, so, se = cli("translate", str(z2), "--prompt", str(pf))
+check("C2e translate --prompt <đường dẫn đầy đủ> gửi đúng nội dung prompt (bỏ dòng #)",
+      code == 0 and any("Xưng hô huynh muội" in s for s in STATE["systems"])
+      and not any("ghi chú không gửi" in s for s in STATE["systems"]), so[-300:])
 
 # C3 check: thấy tên sai, --apply sửa file và giữ .bak
 code, so, se = cli("check", str(vi))
@@ -314,6 +328,53 @@ saved = json.loads(kf.read_text(encoding="utf-8"))["per_provider"][GROQ]
 check("C15f bật Groq: model đã ngừng tự chuyển sang model còn chạy, key giữ nguyên",
       code == 0 and r and r["entry"]["enabled"] and saved["model"] == "openai/gpt-oss-120b"
       and [k["tail"] for k in r["entry"]["keys"]] == ["1111"], so[-400:])
+
+# C17 ask: hỏi AI bằng key đã lưu, bỏ phần <think>; không có key -> thoát 3
+(tmp / "ask_sys.txt").write_text("TEST-ASK hướng dẫn", encoding="utf-8")
+(tmp / "ask_user.txt").write_text("bỏ đoạn cuối", encoding="utf-8")
+code, so, se = cli("ask", "--system-file", str(tmp / "ask_sys.txt"), "--user-file", str(tmp / "ask_user.txt"))
+r = result(so)
+check("C17 ask trả lời bằng AI (đã bỏ <think>)", code == 0 and r and r["text"] == "Trả lời: bỏ đoạn cuối", so[-300:])
+code = cli("ask", "--user-file", str(tmp / "ask_user.txt"), config=data / "empty.json")[0]
+check("C17b ask không có key -> thoát 3", code == 3, str(code))
+
+# C16 cut: bỏ đầu 2s + từ 15s tới hết -> video 13s, phụ đề dời giờ (câu trong đoạn bỏ thì mất, câu vắt qua thì cắt ngắn)
+try:
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    cdir = tmp / "cat"
+    cdir.mkdir()
+    cv = cdir / "ep.mp4"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:d=20:r=25",
+                    "-f", "lavfi", "-i", "sine=f=440:d=20", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(cv)], check=True)
+
+    def _srt(lines):
+        return "\n".join(f"{i}\n{a} --> {b}\n{t}\n" for i, (a, b, t) in enumerate(lines, 1))
+
+    T = [("00:00:00,500", "00:00:01,500"), ("00:00:03,000", "00:00:05,000"),
+         ("00:00:14,000", "00:00:16,000"), ("00:00:17,000", "00:00:19,000")]
+    (cdir / "ep.zh.srt").write_text(_srt([(*T[i], s) for i, s in enumerate(["片头", "第一句", "第二句", "广告"])]), encoding="utf-8")
+    (cdir / "ep.vi.srt").write_text(_srt([(*T[i], s) for i, s in enumerate(["Mở đầu", "Câu một", "Câu hai", "Quảng cáo"])]),
+                                    encoding="utf-8")
+    code, so, se = cli("cut", str(cv), "--remove", "0-0:02, 15-hết", timeout=240)
+    r = result(so)
+    newv = cdir / "ep_cat.mp4"
+    sys.path.insert(0, str(ROOT))
+    from app.render import probe as _probe
+    d = _probe(str(newv))["duration"] if newv.exists() else 0
+    nv = cdir / "ep_cat.vi.srt"
+    vt = nv.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if nv.exists() else ""
+    ok = (code == 0 and r and abs(d - 13) < 0.3 and r["removed"] == [[0, 2], [15, 20]] and len(r["subs"]) == 2
+          and "00:00:01,000 --> 00:00:03,000\nCâu một" in vt and "00:00:12,000 --> 00:00:13,000\nCâu hai" in vt
+          and "Mở đầu" not in vt and "Quảng cáo" not in vt and cv.exists())
+    check("C16 cut: bỏ 0–2s và 15s–hết → video 13s, phụ đề gốc + dịch dời giờ, video gốc giữ nguyên", ok,
+          f"{code} dài={d} {vt[:300]} {so[-300:]} {se[-300:]}")
+    c1 = cli("cut", str(cv), "--remove", "5-3")[0]
+    c2 = cli("cut", str(cv), "--remove", "0-hết")[0]
+    c3 = cli("cut", str(cv), "--remove", "abc")[0]
+    check("C16b cut: đoạn ngược / bỏ cả video / sai cú pháp -> thoát 2", (c1, c2, c3) == (2, 2, 2), f"{(c1, c2, c3)}")
+except Exception as e:  # noqa: BLE001
+    check("C16 cut", False, repr(e))
 
 srv.shutdown()
 print(f"{sum(results)}/{len(results)} PASS")
