@@ -40,6 +40,15 @@ class H(BaseHTTPRequestHandler):
         if STATE["first429"]:                       # 1 lần 429 để chắc engine thử lại được
             STATE["first429"] = False
             return self._send(429, {"error": {"message": "rate limited"}}, {"retry-after": "0.1"})
+        sys_msg = next((m["content"] for m in body["messages"] if m.get("role") == "system"), "")
+        if "biên tập viên kênh YouTube" in sys_msg:            # lệnh suggest: trả JSON gợi ý
+            STATE["suggest_user"] = body["messages"][-1]["content"]
+            sug = {"titles": ["Bái Sư Tôn Tuyệt Sắc, Ta Vô Địch Từ Ngày Đầu", "Quý Bạch Tới Rồi, Cả Tông Môn Run Sợ"],
+                   "description": "Quý Bạch trở về… Đăng ký kênh để xem tập mới!", "hashtags": ["tutien", "#vietsub"],
+                   "thumbnail_text": ["QUÝ BẠCH\\nTỚI RỒI"], "thumbnail_prompt": "16:9 donghua style, young cultivator",
+                   "thumbnail_prompt_vi": "Nam chính đứng giữa", "characters": [{"name": "Quý Bạch", "role": "nam chính"}],
+                   "genres": ["tu tiên"], "motifs": ["su_ton", "Hệ thống", "khong_co"]}
+            return self._send(200, {"choices": [{"message": {"content": "```json\n" + json.dumps(sug, ensure_ascii=False) + "\n```"}}]})
         user = body["messages"][-1]["content"]
         start = user.find("{")
         items = json.loads(user[start:user.rfind("}") + 1]) if start >= 0 else {}
@@ -232,6 +241,26 @@ try:
 except Exception as e:  # noqa: BLE001
     for n in ("C10", "C11", "C12"):
         check(f"{n} dò logo / xem thử / overrides", False, repr(e))
+
+# C13 suggest: tiêu đề / mô tả / hashtag / prompt từ AI + khung hình đẹp đã che chữ gốc
+try:
+    sdir = film / "goi_y"
+    code, so, se = cli("suggest", str(vi), "--video", str(film / "logo.mp4"), "--frames", "4", "--out", str(sdir),
+                       "--examples", "10 Đồ Đệ Phản Bội Đều Đã Thành Đại Đế|Ngủ Say Vạn Năm", "--overrides", str(ov),
+                       timeout=240)
+    r = result(so)
+    txt = (sdir / "tieu_de_mo_ta.txt").read_text(encoding="utf-8-sig") if (sdir / "tieu_de_mo_ta.txt").exists() else ""
+    ok = (code == 0 and r and r["titles"][0].startswith("Bái Sư Tôn") and r["hashtags"][0] == "#tutien"
+          and r["thumbnail_text"][0] == "QUÝ BẠCH\nTỚI RỒI" and 1 <= len(r["frames"]) <= 4
+          and all(Path(f["path"]).exists() for f in r["frames"]) and r.get("motifs") == ["su_ton", "he_thong"] and "TIÊU ĐỀ GỢI Ý" in txt and "PROMPT TẠO THUMBNAIL" in txt and "Bái Sư Tôn Tuyệt Sắc, Ta Một Bước" in txt
+          and "10 Đồ Đệ Phản Bội" in STATE.get("suggest_user", ""))
+    check("C13 suggest ra tiêu đề, hashtag, mô-típ (bỏ key lạ), chữ + prompt thumbnail, khung hình đẹp và file tieu_de_mo_ta.txt",
+          ok, so[-600:] + se[-300:])
+    code, so, se = cli("suggest", str(vi), config=data / "empty.json")
+    check("C13b suggest không có key AI -> thoát 3 (dùng --no-ai nếu chỉ cần khung hình)", code == 3, f"{code}")
+except Exception as e:  # noqa: BLE001
+    check("C13 suggest", False, repr(e))
+    check("C13b suggest không có key AI", False, "bỏ qua")
 
 srv.shutdown()
 print(f"{sum(results)}/{len(results)} PASS")

@@ -57,7 +57,8 @@ Bấm **Tìm & tải** ở thanh bên trái. Không cần tài khoản. Thư m�
 
 Với Bilibili:
 
-1. Gõ từ khóa tiếng Trung, ví dụ `仙侠短剧`, hoặc bấm một gợi ý có sẵn. Nếu chỉ biết tiếng Việt thì gõ tiếng Việt (ví dụ "phim tu tiên ngắn") rồi bấm **VI→中**: AI sẽ đổi sang từ khóa tiếng Trung và tìm luôn.
+1. Gõ từ khóa tiếng Trung, ví dụ `仙侠短剧`, hoặc bấm một gợi ý có sẵn. Nếu chỉ biết tiếng Việt thì gõ tiếng Việt (ví dụ "phim tu tiên ngắn") rồi bấm **Tìm** (hoặc **VI→中**): có nguồn AI thì app tự đổi sang từ khóa tiếng Trung rồi tìm. Tiêu đề trên Bilibili do người đăng viết nên gần như toàn tiếng Trung; bật **Dịch tiêu đề sang tiếng Việt** (mặc định bật) để AI dịch tiêu đề kết quả.
+   - Ô **🔥 Mô-típ hút view…**: chọn mô-típ (sư tôn tuyệt sắc, sư tỷ, thánh nữ, nữ đế, hệ thống, giả heo ăn hổ, ăn bám, thu đồ đệ, xem một lèo…), app tìm ngay theo **Xem nhiều nhất**. Số trong ngoặc là lượt xem video top đầu trên Bilibili. Các phim này thuộc thể loại *truyện tranh động* (动态漫/漫剧) huyền huyễn / tu tiên, kiểu *nam tần sảng văn*.
 2. Lọc theo **sắp xếp** (liên quan nhất, xem nhiều, mới đăng…) và **thời lượng**. Bấm Trang trước / Trang sau để xem thêm (tối đa 50 trang, mỗi trang 20 video).
 3. Tick **Dịch tiêu đề sang tiếng Việt** để AI dịch tiêu đề. Ô này dùng nhà cung cấp AI đã cài ở tab Dịch phụ đề.
 4. **Dán link để tải luôn:** dán vào ô "Hoặc dán link…" link video, link chia sẻ `b23.tv` trong app Bilibili, mã `BV…` hoặc `av…`, rồi bấm **Tải link này**. Link có `?p=3` sẽ tải đúng phần 3.
@@ -181,6 +182,10 @@ Hướng dẫn từng bước có ảnh: **[docs/HUONG_DAN_GOI_CAPCUT.md](docs/H
 
 Mọi file bắt đầu từ 0:00. App **không sửa file dự án CapCut** nên CapCut cập nhật bản nào cũng không hỏng. Dòng lệnh: `python -m app.cli capcut-pack` (xem [docs/CLI.md](docs/CLI.md)).
 
+## Gợi ý tiêu đề & thumbnail YouTube
+
+Dòng lệnh (dashboard gọi lệnh này): `python -m app.cli suggest <tên>.vi.srt --video <tên>.mp4`. AI đọc phụ đề Việt của tập và viết 5 tiêu đề, mô tả, hashtag, chữ trên thumbnail, prompt tạo ảnh thumbnail và mô-típ của tập; app chọn thêm 8 khung hình đẹp (đã che chữ gốc nếu có `--overrides`) làm nền thumbnail. Kết quả ở `<tên>_capcut/goi_y/tieu_de_mo_ta.txt` và thư mục `khung_hinh/`. Chi tiết: [docs/CLI.md](docs/CLI.md).
+
 ## Ghi chú
 
 - **Vertex AI:** chọn mục "Vertex AI (API key)", dán API key lấy ở Google Cloud console, mục APIs & Services > Credentials (key của chế độ Express cũng dùng được). Vertex không có lệnh liệt kê model bằng API key, nên bạn tự gõ tên model, ví dụ `gemini-2.5-flash`. App tự xin tắt bộ lọc an toàn để cảnh đánh nhau không bị chặn nhầm; nếu tài khoản không cho phép thì app tự gửi lại với bộ lọc mặc định. 
@@ -204,6 +209,8 @@ Mọi file bắt đầu từ 0:00. App **không sửa file dự án CapCut** nê
 | `app/split_page.py` | Tab Cắt video |
 | `app/sources.py` | Danh sách trang được hỗ trợ, lấy link từ đoạn chữ chia sẻ, mở link rút gọn |
 | `app/search_page.py` | Tab Tìm & tải phim |
+| `app/genres.py` | Thể loại + mô-típ hút view (tag tiếng Trung, lượt xem, mẫu tiêu đề) |
+| `app/suggest.py` | Gợi ý tiêu đề, mô tả, hashtag, thumbnail và khung hình đẹp cho từng tập |
 | `app/gui.py` | Giao diện PySide6 (khung chính, trang Dịch phụ đề) |
 | `app/render.py` | Xuất video: SRT → ASS (kiểu chữ), che chữ cứng (làm mờ / hộp), xem trước một khung hình, nén x264/NVENC |
 | `app/render_page.py` | Trang Xuất video Vietsub |

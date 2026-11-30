@@ -17,6 +17,7 @@ Muốn đổi cài đặt thì mở app, chỉnh rồi lưu. Key mã hoá DPAPI 
 | `render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overwrite] [--overrides F.json]` | In phụ đề vào video theo tab Xuất video (ghi đè được bằng `--overrides`) | `out`, `size_mb` |
 | `detect-logo <video> [--samples 36] [--max 4]` | Dò logo / watermark **đứng yên** ở mép khung | `regions[{x_pct, y_pct, w_pct, h_pct, start, end, score}]`, `frames`, `note` |
 | `capcut-pack <video> <file.vi.srt> [--speed 0.8] [--no-video] [--overrides F.json] [--bgm] [--voice none\|auto\|<id>] [--voice-speed 1.2] [--out DIR]` | Gói kéo vào CapCut: phụ đề (giãn theo tốc độ), video đã che chưa in phụ đề, nhạc nền, giọng VieNeu, `HUONG_DAN.txt` | `dir`, `files{srt, video, bgm, voice, guide}`, `cues`, `duration` |
+| `suggest <file.vi.srt> [--video V] [--overrides F.json] [--frames 8] [--no-frames] [--no-ai] [--examples "a\|b"] [--note TEXT] [--out DIR]` | Gợi ý đăng YouTube: tiêu đề, mô tả, hashtag, chữ + prompt thumbnail, mô-típ của tập, khung hình đẹp đã che chữ gốc | `titles`, `description`, `hashtags`, `thumbnail_text`, `thumbnail_prompt`, `thumbnail_prompt_vi`, `characters`, `genres`, `motifs`, `frames[{at, path, score}]`, `dir`, `txt`, `json` |
 | `preview <video> [--sub vi.srt] [--overrides F.json] [--at 30,95] --out DIR` | Ảnh xem thử để duyệt trước khi xuất | `frames[{at, raw, before, after}]`, `width`, `height`, `applied{cover, regions, logo}` |
 
 Tuỳ chọn chung (đặt **trước** tên lệnh): `--config PATH` (file settings.json khác), `--stop-file PATH` (tạo file này để dừng êm).
@@ -81,6 +82,26 @@ Dành cho cách làm "bước cuối xuất trong CapCut". Lệnh **không đụ
 
 Mọi file bắt đầu từ giây 0, nên kéo vào timeline ở 0:00 là khớp với nhau.
 
+### Tiêu đề & thumbnail (`suggest`)
+
+Mặc định ghi vào `<tên>_capcut/goi_y/` (hoặc `--out`):
+
+| File | Nội dung |
+|---|---|
+| `goi_y.json` | giống `result` (trừ `dir/txt/json`) |
+| `tieu_de_mo_ta.txt` | 5 tiêu đề, mô tả, hashtag, chữ trên thumbnail, prompt tạo thumbnail (tiếng Anh, dán vào ChatGPT / Gemini kèm thumbnail mẫu), nhân vật, thể loại, mô-típ kèm mẫu tiêu đề |
+| `khung_hinh/khung_01_00m16s.jpg`… | `--frames` khung hình 1280px nét, khác cảnh nhau. Có `--overrides` thì ảnh đã che phụ đề Trung + logo cũ (không chèn logo của bạn) |
+
+- AI dùng nguồn đang bật ở Cài đặt AI (như lệnh `translate`). Không có key → thoát mã 3; `--no-ai` chỉ chọn khung hình.
+- `--examples "tiêu đề cũ 1|tiêu đề cũ 2"`: AI bắt chước phong cách tiêu đề kênh. `--note`: ghi chú thêm cho AI.
+- `motifs` là key trong `app/genres.py` (vd `su_ton`, `he_thong`, `gia_heo`); key AI bịa ra bị bỏ.
+- Không tự vẽ ảnh thumbnail: cần key tạo ảnh (vd Gemini), sẽ thêm sau.
+
+### Thể loại và mô-típ (`app/genres.py`)
+
+- `THE_LOAI`: truyện tranh động (动态漫/漫剧), huyền huyễn (玄幻), tu tiên (修仙), nam tần sảng văn (男频爽文), đô thị tu tiên.
+- `MOTIFS`: mô-típ hút view chia 4 nhóm (nhân vật nữ / nam chính / tình tiết / định dạng), mỗi cái có tag tiếng Trung, từ khoá tìm Bilibili, lượt xem video top đầu (đo 30/11/2026), nghĩa, mẫu tiêu đề, gợi ý thumbnail. Thị hiếu đổi nhanh nên thỉnh thoảng đo lại.
+
 ## Giao thức đầu ra (protocol 1)
 
 stdout **chỉ** có JSON Lines (UTF-8), mỗi dòng một object, luôn có `type` và `ts` (giây Unix):
@@ -129,6 +150,7 @@ python -m app.cli render D:\phim\quy-bach\tap1130.mp4 D:\phim\quy-bach\tap1130.v
 - `app/checks.py`: `problems()`, `check_cues()`, bảng tên sai, dùng chung với bảng sửa phụ đề.
 - `app/detect.py`: `detect_logos()` (dò logo đứng yên theo đoạn thời gian), `boxes_filter()` / `still()` cho ảnh xem thử.
 - `config.apply_overrides()`: áp `--overrides` lên cài đặt xuất của app.
+- `app/suggest.py`: `build_suggest()` (tiêu đề, mô tả, hashtag, prompt thumbnail, khung hình đẹp); `app/genres.py`: thể loại + mô-típ.
 - `app/capcut_pack.py`: `build_pack()` cho Gói CapCut (dùng chung với nút “Gói CapCut” ở tab Xuất video).
 - Test: `python tests/run_check.py tests/test_cli.py`.
 

@@ -28,6 +28,8 @@ from .bilibili import (
 )
 from .bili_dialogs import LoginDialog, SubtitleDialog
 
+# chữ chỉ tiếng Việt mới có (để biết người dùng gõ từ khoá tiếng Việt)
+_VI_CHARS = set("ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ")
 QUICK = ["仙侠短剧", "修仙", "古装剧", "玄幻", "穿越", "短剧合集", "武侠"]
 CARD_W = 214
 THUMB_H = 120
@@ -445,6 +447,20 @@ class SearchPage(QWidget):
             b = QPushButton(k); b.setObjectName("chipBtn"); b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=k: (self.ed_q.setText(k), self._search(1)))
             r2.addWidget(b)
+        from .genres import motifs_by_group
+        self.cb_genre = QComboBox()
+        self.cb_genre.addItem("🔥 Mô-típ hút view…", "")
+        for group, ms in motifs_by_group():
+            self.cb_genre.insertSeparator(self.cb_genre.count())
+            self.cb_genre.addItem(f"— {group} —", "")
+            self.cb_genre.model().item(self.cb_genre.count() - 1).setEnabled(False)
+            for m in ms:
+                self.cb_genre.addItem(f"   {m.name}" + (f"  ({m.views})" if m.views else ""), m.search)
+                self.cb_genre.setItemData(self.cb_genre.count() - 1, f"{m.zh} — {m.meaning}", Qt.ToolTipRole)
+        self.cb_genre.setToolTip("Mô-típ truyện tranh động / tu tiên nhiều lượt xem trên Bilibili (lượt xem video top đầu). "
+                                 "Chọn là tìm ngay, xếp theo lượt xem nhiều nhất.")
+        self.cb_genre.activated.connect(self._pick_genre)
+        r2.addWidget(self.cb_genre)
         r2.addStretch(1)
         self.chk_tr = QCheckBox("Dịch tiêu đề sang tiếng Việt")
         self.chk_tr.setToolTip("AI dịch tiêu đề kết quả (dùng nhà cung cấp AI ở Cài đặt AI)")
@@ -607,6 +623,17 @@ class SearchPage(QWidget):
         self.ed_link.setFocus()
 
     # ------------------------------------------------------------ tìm kiếm
+    def _pick_genre(self, i: int):
+        kw = self.cb_genre.itemData(i)
+        if not kw:
+            return
+        self.ed_q.setText(kw)
+        k = self.cb_order.findText("Xem nhiều nhất")
+        if k >= 0:
+            self.cb_order.setCurrentIndex(k)
+        self._search(1)
+        self.cb_genre.setCurrentIndex(0)
+
     def _search(self, page: int):
         kw = self.ed_q.text().strip()
         if not kw:
@@ -617,6 +644,17 @@ class SearchPage(QWidget):
             return
         if self._search_job and self._search_job.isRunning():
             return
+        if page == 1 and _VI_CHARS & set(kw.lower()) and not getattr(self, "_kw_auto", False):
+            # Bilibili là web Trung: tìm bằng tiếng Việt gần như không ra phim → tự dịch từ khoá sang tiếng Trung
+            try:
+                self.providers_getter()
+            except Exception:  # noqa: BLE001  (chưa có AI: cứ tìm nguyên văn)
+                pass
+            else:
+                self._kw_auto = True
+                self._vi_to_zh()
+                return
+        self._kw_auto = False
         page = max(1, min(page, self.num_pages if self.source == ("search", kw) else 50))
         self.keyword = kw
         self.source = ("search", kw)
