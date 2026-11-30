@@ -44,7 +44,7 @@ class PackDialog(QDialog):
         super().__init__(parent)
         s = saved or {}
         self.setWindowTitle("Gói CapCut")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(580)
         v = QVBoxLayout(self)
         intro = QLabel("Tạo thư mục để kéo vào CapCut rồi xuất ở đó: phụ đề Việt, video đã che chữ gốc + logo "
                        "(chưa in phụ đề), nhạc nền, giọng đọc. Mọi file bắt đầu từ giây 0.")

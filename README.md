@@ -175,6 +175,10 @@ Chi tiết lệnh, mã thoát và cách dừng: [docs/CLI.md](docs/CLI.md). Dash
   - hoặc **giọng VieNeu tạo sẵn** `giong_viet.wav`, dài bằng video, mỗi câu đúng chỗ, chỉnh được tốc độ như 120%;
 - `HUONG_DAN.txt` ghi từng bước.
 
+Hướng dẫn từng bước có ảnh: **[docs/HUONG_DAN_GOI_CAPCUT.md](docs/HUONG_DAN_GOI_CAPCUT.md)**.
+
+![Tab Xuất video có nút Gói CapCut](docs/giao-dien/10-xuat-video-goi-capcut.png)
+
 Mọi file bắt đầu từ 0:00. App **không sửa file dự án CapCut** nên CapCut cập nhật bản nào cũng không hỏng. Dòng lệnh: `python -m app.cli capcut-pack` (xem [docs/CLI.md](docs/CLI.md)).
 
 ## Ghi chú
