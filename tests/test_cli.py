@@ -315,6 +315,44 @@ check("C15f bật Groq: model đã ngừng tự chuyển sang model còn chạy,
       code == 0 and r and r["entry"]["enabled"] and saved["model"] == "openai/gpt-oss-120b"
       and [k["tail"] for k in r["entry"]["keys"]] == ["1111"], so[-400:])
 
+# C16 cut: bỏ đầu 2s + từ 15s tới hết -> video 13s, phụ đề dời giờ (câu trong đoạn bỏ thì mất, câu vắt qua thì cắt ngắn)
+try:
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    cdir = tmp / "cat"
+    cdir.mkdir()
+    cv = cdir / "ep.mp4"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:d=20:r=25",
+                    "-f", "lavfi", "-i", "sine=f=440:d=20", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(cv)], check=True)
+
+    def _srt(lines):
+        return "\n".join(f"{i}\n{a} --> {b}\n{t}\n" for i, (a, b, t) in enumerate(lines, 1))
+
+    T = [("00:00:00,500", "00:00:01,500"), ("00:00:03,000", "00:00:05,000"),
+         ("00:00:14,000", "00:00:16,000"), ("00:00:17,000", "00:00:19,000")]
+    (cdir / "ep.zh.srt").write_text(_srt([(*T[i], s) for i, s in enumerate(["片头", "第一句", "第二句", "广告"])]), encoding="utf-8")
+    (cdir / "ep.vi.srt").write_text(_srt([(*T[i], s) for i, s in enumerate(["Mở đầu", "Câu một", "Câu hai", "Quảng cáo"])]),
+                                    encoding="utf-8")
+    code, so, se = cli("cut", str(cv), "--remove", "0-0:02, 15-hết", timeout=240)
+    r = result(so)
+    newv = cdir / "ep_cat.mp4"
+    sys.path.insert(0, str(ROOT))
+    from app.render import probe as _probe
+    d = _probe(str(newv))["duration"] if newv.exists() else 0
+    nv = cdir / "ep_cat.vi.srt"
+    vt = nv.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if nv.exists() else ""
+    ok = (code == 0 and r and abs(d - 13) < 0.3 and r["removed"] == [[0, 2], [15, 20]] and len(r["subs"]) == 2
+          and "00:00:01,000 --> 00:00:03,000\nCâu một" in vt and "00:00:12,000 --> 00:00:13,000\nCâu hai" in vt
+          and "Mở đầu" not in vt and "Quảng cáo" not in vt and cv.exists())
+    check("C16 cut: bỏ 0–2s và 15s–hết → video 13s, phụ đề gốc + dịch dời giờ, video gốc giữ nguyên", ok,
+          f"{code} dài={d} {vt[:300]} {so[-300:]} {se[-300:]}")
+    c1 = cli("cut", str(cv), "--remove", "5-3")[0]
+    c2 = cli("cut", str(cv), "--remove", "0-hết")[0]
+    c3 = cli("cut", str(cv), "--remove", "abc")[0]
+    check("C16b cut: đoạn ngược / bỏ cả video / sai cú pháp -> thoát 2", (c1, c2, c3) == (2, 2, 2), f"{(c1, c2, c3)}")
+except Exception as e:  # noqa: BLE001
+    check("C16 cut", False, repr(e))
+
 srv.shutdown()
 print(f"{sum(results)}/{len(results)} PASS")
 sys.exit(0 if all(results) else 1)

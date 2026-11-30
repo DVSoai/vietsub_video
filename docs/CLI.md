@@ -16,6 +16,7 @@ Muốn đổi cài đặt thì mở app, chỉnh rồi lưu. Key mã hoá DPAPI 
 | `translate <video\|.srt> [--mode translate\|fix] [--only-transcribe] [--asr ENGINE] [--prompt TÊN] [--glossary PATH] [--batch N] [--threads N] [--rpm N] [--source L] [--target L] [--out-dir DIR]` | Nghe giọng nếu chưa có `.zh.srt`, rồi dịch | `src`, `vi`, `cues`, `untranslated[]`, `message` |
 | `check <file.vi.srt> [--src file.zh.srt] [--fix-names auto\|PATH\|""] [--apply] [--limit N]` | Báo cáo cho cổng duyệt + sửa tên sai | `cues`, `src_cues`, `count_match`, `errors`, `warnings`, `items[]`, `names_fixed[]`, `names_fixed_applied` |
 | `render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overwrite] [--overrides F.json]` | In phụ đề vào video theo tab Xuất video (ghi đè được bằng `--overrides`) | `out`, `size_mb` |
+| `cut <video> --remove "10:25-hết" [--srt F]…` | Bỏ đoạn không phải nội dung phim (giới thiệu phim khác ở cuối, quảng cáo ở đầu). Ra `<tên>_cat.mp4` (video gốc giữ nguyên) + mọi `<tên>.<ngôn ngữ>.srt` dời giờ thành `<tên>_cat.<ngôn ngữ>.srt` | `video`, `subs{cũ: mới}`, `removed[[a,b]]`, `kept[[a,b]]`, `duration`, `new_duration` |
 | `detect-logo <video> [--samples 36] [--max 4]` | Dò logo / watermark **đứng yên** ở mép khung | `regions[{x_pct, y_pct, w_pct, h_pct, start, end, score}]`, `frames`, `note` |
 | `capcut-pack <video> <file.vi.srt> [--speed 0.8] [--no-video] [--overrides F.json] [--bgm] [--voice none\|auto\|<id>] [--voice-speed 1.2] [--out DIR]` | Gói kéo vào CapCut: phụ đề (giãn theo tốc độ), video đã che chưa in phụ đề, nhạc nền, giọng VieNeu, `HUONG_DAN.txt` | `dir`, `files{srt, video, bgm, voice, guide}`, `cues`, `duration` |
 | `suggest <file.vi.srt> [--video V] [--overrides F.json] [--frames 8] [--no-frames] [--no-ai] [--examples "a\|b"] [--note TEXT] [--out DIR]` | Gợi ý đăng YouTube: tiêu đề, mô tả, hashtag, chữ + prompt thumbnail, mô-típ của tập, khung hình đẹp đã che chữ gốc | `titles`, `description`, `hashtags`, `thumbnail_text`, `thumbnail_prompt`, `thumbnail_prompt_vi`, `characters`, `genres`, `motifs`, `motif_names`, `frames[{at, path, score}]`, `dir`, `txt`, `json` |
@@ -162,6 +163,7 @@ python -m app.cli render D:\phim\quy-bach\tap1130.mp4 D:\phim\quy-bach\tap1130.v
 - `app/detect.py`: `detect_logos()` (dò logo đứng yên theo đoạn thời gian), `boxes_filter()` / `still()` cho ảnh xem thử.
 - `config.apply_overrides()`: áp `--overrides` lên cài đặt xuất của app.
 - `app/suggest.py`: `build_suggest()` (tiêu đề, mô tả, hashtag, prompt thumbnail, khung hình đẹp); `app/genres.py`: thể loại + mô-típ.
+- `app/cutter.py`: `cut()` bỏ đoạn video (trim/concat, nén lại) + `map_cues()` dời giờ phụ đề.
 - `app/ai_keys.py`: danh sách nhà + link lấy key miễn phí, `check_key()`, `update_provider()` (dùng chung với hộp thoại “Kết nối AI miễn phí”).
 - `app/capcut_pack.py`: `build_pack()` cho Gói CapCut (dùng chung với nút “Gói CapCut” ở tab Xuất video).
 - Test: `python tests/run_check.py tests/test_cli.py`.
