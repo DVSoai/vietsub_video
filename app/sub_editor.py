@@ -16,10 +16,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import srt
+from .checks import CJK_LANGS, MAX_CPS, problems, sec  # noqa: F401  (giữ tên cũ cho code/test đang import từ đây)
 
 VIDEO_EXT = (".mp4", ".mkv", ".flv", ".mov", ".webm", ".avi", ".ts", ".m4v")
-CJK_LANGS = ("Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn")
-MAX_CPS = 20.0          # ký tự/giây: quá mức này người xem đọc không kịp
 TIME_ONE = re.compile(r"^\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}$")
 ERR_BG, WARN_BG = QColor("#3a1820"), QColor("#33280f")
 
@@ -35,32 +34,6 @@ def find_video(sub_path: str) -> str:
             if c.exists():
                 return str(c)
     return ""
-
-
-def sec(t: str) -> float:
-    return srt._ms(t) / 1000.0
-
-
-def problems(text: str, src: str | None, start: str, end: str, next_start: str | None,
-             target_lang: str = "Tiếng Việt") -> tuple[str, list[str]]:
-    """('err' | 'warn' | '', các lý do)."""
-    errs, warns = [], []
-    t = (text or "").strip()
-    dur = sec(end) - sec(start)
-    if not t:
-        errs.append("trống")
-    elif target_lang not in CJK_LANGS and srt.has_cjk(t):
-        errs.append("còn chữ gốc")
-    elif src and t == src.strip() and srt.has_cjk(src):
-        errs.append("chưa dịch")
-    if dur <= 0:
-        errs.append("thời gian sai")
-    elif t and len(t.replace("\n", "")) / dur > MAX_CPS:
-        warns.append(f"đọc nhanh {len(t.replace(chr(10), '')) / dur:.0f} ký tự/giây")
-    if next_start and sec(end) > sec(next_start) + 0.001:
-        warns.append("chồng câu sau")
-    reasons = errs + warns
-    return ("err" if errs else "warn" if warns else ""), reasons
 
 
 class _Preview(QThread):

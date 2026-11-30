@@ -1,0 +1,198 @@
+"""Kiểm tra `python -m app.cli` (engine chạy không giao diện cho dashboard).
+
+Chạy: python tests/run_check.py tests/test_cli.py
+Dùng server AI giả (chuẩn OpenAI) trên cổng ngẫu nhiên và thư mục data tạm — không đụng data/settings.json thật."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SECRET = "k-secret-123"
+STATE = {"delay": 0.0, "calls": 0, "first429": True}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, obj, headers=None):
+        b = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        self._send(200, {"data": [{"id": "mock"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        time.sleep(STATE["delay"])
+        STATE["calls"] += 1
+        if STATE["first429"]:                       # 1 lần 429 để chắc engine thử lại được
+            STATE["first429"] = False
+            return self._send(429, {"error": {"message": "rate limited"}}, {"retry-after": "0.1"})
+        user = body["messages"][-1]["content"]
+        start = user.find("{")
+        items = json.loads(user[start:user.rfind("}") + 1]) if start >= 0 else {}
+        out = {}
+        for k, v in items.items():
+            text = v if isinstance(v, str) else str(v)
+            out[k] = "Kỷ Bạch tới rồi" if "季白" in text else f"Câu dịch {k}"
+        self._send(200, {"choices": [{"message": {"content": "```json\n" + json.dumps(out, ensure_ascii=False) + "\n```"}}]})
+
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+BASE = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+
+tmp = Path(tempfile.mkdtemp(prefix="vs_cli_"))
+data = tmp / "data"
+data.mkdir()
+CUSTOM = "Tùy chỉnh (chuẩn OpenAI)"
+cfg = {"provider": CUSTOM, "threads": 2, "batch": 10, "source": "Tiếng Trung", "target": "Tiếng Việt",
+       "per_provider": {CUSTOM: {"keys": SECRET, "model": "mock", "base_url": BASE, "enabled": True}}}
+(data / "settings.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+(data / "empty.json").write_text("{}", encoding="utf-8")
+
+film = tmp / "phim"
+film.mkdir()
+zh = film / "tap1.zh.srt"
+zh.write_text("1\n00:00:01,000 --> 00:00:03,000\n季白来了\n\n"
+              "2\n00:00:03,500 --> 00:00:05,000\n你好\n\n"
+              "3\n00:00:05,500 --> 00:00:07,000\n走吧\n", encoding="utf-8")
+(film / "sua_ten.json").write_text(json.dumps({"fix": [{"wrong": "Kỷ Bạch", "right": "Quý Bạch"}]}, ensure_ascii=False),
+                                   encoding="utf-8")
+
+ENV = dict(os.environ, VIETSUB_DATA=str(data), PYTHONUTF8="1", QT_QPA_PLATFORM="offscreen")
+
+
+def cli(*args, config=None, timeout=120, popen=False):
+    cmd = [sys.executable, "-m", "app.cli", "--config", str(config or data / "settings.json"), *args]
+    if popen:
+        return subprocess.Popen(cmd, cwd=ROOT, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8")
+    p = subprocess.run(cmd, cwd=ROOT, env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
+
+def records(stdout: str):
+    return [json.loads(l) for l in stdout.splitlines() if l.strip()]
+
+
+def result(stdout: str):
+    r = [x for x in records(stdout) if x["type"] == "result"]
+    return r[-1]["data"] if r else None
+
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print(("[PASS] " if ok else "[FAIL] ") + name + ("" if ok else f" — {detail}"))
+
+
+# C1 info: chạy được, không lộ key
+code, so, se = cli("info")
+info = result(so)
+check("C1 info thoát 0 và thấy nguồn AI", code == 0 and info and info["providers"][0]["name"] == CUSTOM, so + se)
+check("C1b info không in API key", SECRET not in so and SECRET not in se)
+
+# C2 dịch .zh.srt -> .vi.srt (có 1 lần 429 giữa chừng)
+code, so, se = cli("translate", str(zh))
+r = result(so)
+vi = film / "tap1.vi.srt"
+try:
+    all_json = all(isinstance(x, dict) and "type" in x for x in records(so))
+except ValueError:
+    all_json = False
+check("C2 translate thoát 0, ra .vi.srt đủ 3 câu", code == 0 and r and r["cues"] == 3 and vi.exists(), so[-800:] + se[-800:])
+check("C2b stdout chỉ toàn JSON Lines", all_json, so[:400])
+check("C2c có thử lại sau 429", STATE["calls"] >= 2, str(STATE))
+
+# C3 check: thấy tên sai, --apply sửa file và giữ .bak
+code, so, se = cli("check", str(vi))
+r = result(so)
+check("C3 check thấy tên sai Kỷ Bạch (chưa ghi file)", code == 0 and r and r["names_fixed"] and not r["names_fixed_applied"]
+      and "Kỷ Bạch" in vi.read_text(encoding="utf-8-sig"), so + se)
+code, so, se = cli("check", str(vi), "--apply")
+r = result(so)
+text = vi.read_text(encoding="utf-8-sig")
+check("C3b --apply sửa thành Quý Bạch và giữ .bak", code == 0 and "Quý Bạch" in text and "Kỷ Bạch" not in text
+      and Path(str(vi) + ".bak").exists() and r["count_match"] is True, so + se)
+
+# C4 check báo lỗi / cảnh báo
+bad = film / "tap2.vi.srt"
+bad.write_text("1\n00:00:01,000 --> 00:00:02,000\n\n\n"
+               "2\n00:00:02,000 --> 00:00:02,500\nCâu này dài quá trời đất ơi đọc không kịp đâu\n\n"
+               "3\n00:00:03,000 --> 00:00:04,000\n还没翻译\n", encoding="utf-8")
+code, so, se = cli("check", str(bad), "--fix-names", "")
+r = result(so)
+check("C4 check đếm lỗi (trống, còn chữ gốc) và cảnh báo (đọc nhanh)",
+      code == 0 and r and r["errors"] >= 1 and r["warnings"] >= 1
+      and any("còn chữ gốc" in x["reasons"] for x in r["items"]), so + se)
+
+# C5 thiếu key -> mã 3
+code, so, se = cli("translate", str(zh), config=data / "empty.json")
+check("C5 không có key AI -> thoát 3", code == 3 and records(so)[-1]["type"] == "error", f"{code} {so}")
+
+# C6 dừng êm bằng --stop-file -> mã 130
+zh2 = film / "tap3.zh.srt"
+zh2.write_text("".join(f"{i}\n00:00:{i:02d},000 --> 00:00:{i:02d},800\n你好{i}\n\n" for i in range(1, 40)), encoding="utf-8")
+STATE["delay"] = 1.5
+stopf = tmp / "stop.flag"
+p = subprocess.Popen([sys.executable, "-m", "app.cli", "--config", str(data / "settings.json"), "--stop-file", str(stopf),
+                      "translate", str(zh2), "--batch", "5", "--threads", "1"],
+                     cwd=ROOT, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+time.sleep(4)
+stopf.write_text("1")
+try:
+    so, se = p.communicate(timeout=60)
+    code = p.returncode
+except subprocess.TimeoutExpired:
+    p.kill()
+    so, se, code = "", "timeout", -1
+STATE["delay"] = 0.0
+check("C6 --stop-file dừng êm, thoát 130", code == 130 and records(so)[-1].get("stopped") is True, f"{code} {so[-500:]} {se[-500:]}")
+
+# C7 sai tham số -> mã 2
+code, so, se = cli("render")
+check("C7 sai tham số -> thoát 2", code == 2, f"{code} {so}")
+
+# C8 render: video 2 giây do ffmpeg tự tạo
+try:
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    vid = film / "tap1.mp4"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x240:d=8",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "8", "-c:v", "libx264", "-c:a", "aac",
+                    "-shortest", str(vid)], check=True, timeout=60)
+    code, so, se = cli("render", str(vid), str(vi), timeout=180)
+    r = result(so)
+    check("C8 render ra .vietsub.mp4", code == 0 and r and Path(r["out"]).exists() and r["out"].endswith(".vietsub.mp4"),
+          so[-800:] + se[-800:])
+    code, so, se = cli("render", str(vid), str(vi))
+    check("C8b không ghi đè file đã có khi thiếu --overwrite", code == 2, f"{code}")
+except Exception as e:  # noqa: BLE001
+    check("C8 render ra .vietsub.mp4", False, repr(e))
+    check("C8b không ghi đè file đã có khi thiếu --overwrite", False, "bỏ qua")
+
+# C9 gui vẫn import được Worker + đường dẫn từ gui (giữ tương thích)
+code = subprocess.run([sys.executable, "-c", "from app.gui import Worker, output_path_for, source_srt_for, LANG_CODE;"
+                       "from app.sub_editor import problems, MAX_CPS;"
+                       "assert output_path_for('a/b.mp4','', 'Tiếng Việt').replace('\\\\','/').endswith('a/b.vi.srt')"],
+                      cwd=ROOT, env=ENV, capture_output=True, text=True).returncode
+check("C9 gui/sub_editor vẫn import tên cũ", code == 0)
+
+srv.shutdown()
+print(f"{sum(results)}/{len(results)} PASS")
+sys.exit(0 if all(results) else 1)

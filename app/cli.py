@@ -1,0 +1,383 @@
+"""Chạy engine không cần giao diện — mỗi lệnh là một bước (node) của quy trình trên dashboard.
+
+    python -m app.cli info
+    python -m app.cli download <link> [--out DIR] [--quality "Tối đa 720p"] [--no-subs]
+    python -m app.cli translate <video|.srt> [--mode translate|fix] [--asr ENGINE] [--prompt TÊN] ...
+    python -m app.cli check <file.vi.srt> [--src file.zh.srt] [--fix-names auto|PATH] [--apply]
+    python -m app.cli render <video> <file.vi.srt> [--out PATH] [--audio FILE]
+
+Giao thức (xem docs/CLI.md): stdout chỉ in JSON Lines, mỗi dòng một object có "type":
+log | progress | event | result | error. Mọi thứ khác (print của thư viện) bị đẩy sang stderr.
+Mã thoát: 0 xong · 1 lỗi khi chạy · 2 sai tham số · 3 thiếu cấu hình (chưa có key AI…) · 130 bị dừng.
+Dừng êm: tạo file ở --stop-file, hoặc gửi Ctrl+C / CTRL_BREAK_EVENT."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+PROTOCOL = 1
+EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_CONFIG, EXIT_STOPPED = 0, 1, 2, 3, 130
+
+
+class _Out:
+    """Ghi JSON Lines ra stdout thật (an toàn khi nhiều luồng cùng ghi)."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.lock = threading.Lock()
+        self._last_progress = 0.0
+
+    def emit(self, type_: str, **data):
+        rec = {"type": type_, "ts": round(time.time(), 3), **data}
+        line = json.dumps(rec, ensure_ascii=False, default=str)
+        with self.lock:
+            self.stream.write(line + "\n")
+            self.stream.flush()
+
+    def log(self, msg: str):
+        for line in str(msg).splitlines() or [""]:
+            self.emit("log", msg=line)
+
+    def progress(self, pct: float, **extra):
+        now = time.monotonic()
+        if pct < 100 and now - self._last_progress < 0.25:      # đừng làm ngập dashboard
+            return
+        self._last_progress = now
+        self.emit("progress", pct=round(float(pct), 1), **extra)
+
+
+class Failed(Exception):
+    def __init__(self, msg: str, code: int = EXIT_FAIL):
+        super().__init__(msg)
+        self.code = code
+
+
+class Stop:
+    """Cờ dừng chung: Ctrl+C / CTRL_BREAK / file --stop-file."""
+
+    def __init__(self, stop_file: str = ""):
+        self.event = threading.Event()
+        self.hooks: list = []
+        for sig in ("SIGINT", "SIGBREAK", "SIGTERM"):
+            if hasattr(signal, sig):
+                try:
+                    signal.signal(getattr(signal, sig), lambda *_: self.set())
+                except (ValueError, OSError):
+                    pass
+        if stop_file:
+            threading.Thread(target=self._watch, args=(stop_file,), daemon=True).start()
+
+    def _watch(self, path: str):
+        while not self.event.is_set():
+            if os.path.exists(path):
+                self.set()
+                return
+            time.sleep(0.5)
+
+    def set(self):
+        if not self.event.is_set():
+            self.event.set()
+            for h in list(self.hooks):
+                try:
+                    h()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def check(self):
+        if self.event.is_set():
+            raise Failed("Đã dừng", EXIT_STOPPED)
+
+
+# ====================================================================== các lệnh
+def cmd_info(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from .config import data_dir, sources
+    from .providers import PROVIDERS
+    srcs = [{"name": n, "keys": len(k), "model": m} for n, k, m, _ in sources(cfg)]
+    try:
+        import imageio_ffmpeg
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        ffmpeg = ""
+    return {
+        "protocol": PROTOCOL,
+        "engine_dir": str(Path(__file__).resolve().parent.parent),
+        "data_dir": str(data_dir()),
+        "config_found": bool(cfg),
+        "providers": srcs,
+        "providers_known": list(PROVIDERS),
+        "keys_undecryptable": failed,
+        "bili_login": bool((cfg.get("bili_login") or {}).get("cookies")),
+        "ffmpeg": ffmpeg,
+        "source_lang": cfg.get("source", "Tiếng Trung"),
+        "target_lang": cfg.get("target", "Tiếng Việt"),
+    }
+
+
+def cmd_download(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from .bilibili import QUALITIES, DownloadJob, Downloader
+    from .config import make_bili
+    from .sources import extract
+    if a.quality not in QUALITIES:
+        raise Failed(f"--quality phải là một trong: {', '.join(QUALITIES)}", EXIT_USAGE)
+    try:
+        url, site = extract(a.link)
+    except ValueError as e:
+        raise Failed(str(e), EXIT_USAGE)
+    out_dir = a.out or (cfg.get("search", {}).get("out_dir") or str(Path.home() / "Videos" / "Bilibili"))
+    bili = make_bili(cfg)
+    title = ""
+    if site == "Bilibili":
+        bvid, p = bili.resolve(url)
+        meta = bili.video_meta(bvid)
+        title = meta.get("title") or bvid
+        pages = meta.get("pages") or []
+        if len(pages) > 1:
+            p = p or 1
+            part = next((x for x in pages if x.get("page") == p), {})
+            title = f"{title} - P{p} {part.get('part', '')}".strip()
+            if "?p=" not in url:
+                out.log(f"Video có {len(pages)} phần, lấy phần {p}. Muốn phần khác thì dùng link có ?p=số phần.")
+        job = DownloadJob(f"{bili.web}/video/{bvid}" + (f"?p={p}" if p else ""), title, out_dir, a.quality,
+                          subs=not a.no_subs)
+    else:
+        job = DownloadJob(url, f"{site}: {url[:60]}", os.path.join(out_dir, site.split(" (")[0]), a.quality,
+                          auto_title=True, cookies_browser=a.cookies or "")
+
+    def on_update(j):
+        if j.state == "running":
+            out.progress(j.pct, info=j.info)
+
+    dl = Downloader(on_update=on_update, log=out.log, bili=bili)
+    stop.hooks.append(dl.stop_event.set)
+    stop.check()
+    dl.run(job)
+    stop.check()
+    if job.state != "done" or not job.file:
+        raise Failed(f"Tải video lỗi: {job.info}")
+    stem = Path(job.file).with_suffix("")
+    subs = sorted(str(f) for f in Path(job.file).parent.glob(stem.name + ".*.srt"))
+    return {"video": job.file, "title": title or Path(job.file).stem, "site": site, "subs": subs}
+
+
+def cmd_translate(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from .config import glossary_for, make_providers, translate_settings
+    from .pipeline import STOPPED_MSG, TranslateRun, cli_output_path, source_srt_for
+    from .providers import ProviderError
+    from .transcribe import is_media
+    from . import srt
+    inp = a.input
+    if not os.path.exists(inp):
+        raise Failed(f"Không thấy file: {inp}", EXIT_USAGE)
+    try:
+        providers = make_providers(cfg)
+    except ProviderError as e:
+        raise Failed(str(e), EXIT_CONFIG)
+    gloss = a.glossary if a.glossary is not None else glossary_for(inp)
+    st = translate_settings(cfg, gloss, prompt=a.prompt, batch_size=a.batch, threads=a.threads,
+                            rpm=a.rpm, source_lang=a.source, target_lang=a.target)
+    if st.glossary:
+        out.log(f"Bảng thuật ngữ: {len(st.glossary)} mục ({gloss})")
+    names = sorted({p.label.split(" · ")[0] for p in providers})
+    out.log(f"Nguồn dịch: {', '.join(names)} — tổng {len(providers)} key")
+    state = {"stage": ""}
+
+    def on_event(e):
+        if e.get("type") == "stage":
+            state["stage"] = e.get("stage", "")
+        out.emit("event", data=e)
+
+    def on_progress(d, t):
+        out.progress(d * 100.0 / t if t else 0, done=d, total=t, stage=state["stage"])
+
+    vi = cli_output_path(inp, a.out_dir or "", st.source_lang, st.target_lang)
+    job = TranslateRun(a.mode, [inp], a.out_dir or "", providers, st, only_transcribe=a.only_transcribe,
+                       asr_engine=a.asr if a.asr is not None else cfg.get("asr", ""), stop_event=stop.event,
+                       log=out.log, event=on_event, progress=on_progress, out_for=lambda _p: vi)
+    msg = job.run()
+    out.log(msg)
+    if msg == STOPPED_MSG or stop.event.is_set():
+        raise Failed("Đã dừng", EXIT_STOPPED)
+    if job.ok < 1:
+        raise Failed(msg)
+    src = inp if not is_media(inp) else source_srt_for(inp, a.out_dir or "", st.source_lang)
+    res = {"src": src if os.path.exists(src) else "", "message": msg}
+    if not (a.only_transcribe and is_media(inp)):
+        res["vi"] = vi
+        res["cues"] = len(srt.parse(srt.read_text(vi))) if os.path.exists(vi) else 0
+        res["untranslated"] = job.left.get(inp, [])
+    return res
+
+
+def cmd_check(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from . import srt
+    from .checks import apply_fixes, check_cues, fix_path, load_fixes
+    if not os.path.exists(a.sub):
+        raise Failed(f"Không thấy file: {a.sub}", EXIT_USAGE)
+    cues = srt.parse(srt.read_text(a.sub))
+    src_path = a.src
+    if src_path is None:       # tự tìm .zh.srt cạnh .vi.srt
+        from .config import translate_settings
+        from .pipeline import LANG_CODE
+        code = LANG_CODE.get(translate_settings(cfg).source_lang, "zh")
+        p = Path(a.sub)
+        base = p.name.rsplit(".", 2)[0] if p.name.count(".") >= 2 else p.stem
+        cand = p.with_name(f"{base}.{code}.srt")
+        src_path = str(cand) if cand.exists() and cand.resolve() != p.resolve() else ""
+    src_cues = srt.parse(srt.read_text(src_path)) if src_path and os.path.exists(src_path) else None
+
+    fixes_file = ""
+    if a.fix_names == "auto":
+        fixes_file = fix_path(str(Path(a.sub).resolve().parent))
+    elif a.fix_names:
+        fixes_file = a.fix_names
+    fixes = load_fixes(fixes_file) if fixes_file else []
+    cues, changed = apply_fixes(cues, fixes)
+    if changed and a.apply:
+        bak = a.sub + ".bak"
+        if not os.path.exists(bak):
+            shutil.copy2(a.sub, bak)
+        with open(a.sub, "w", encoding="utf-8-sig", newline="\r\n") as f:
+            f.write(srt.compose(cues))
+        out.log(f"Đã sửa {sum(c['n'] for c in changed)} chỗ tên sai trong {Path(a.sub).name} (bản cũ: {Path(bak).name})")
+    target = a.target or cfg.get("target", "Tiếng Việt")
+    rep = check_cues(cues, src_cues, target)
+    rep.update(sub=a.sub, src=src_path or "", fixes_file=fixes_file if fixes else "",
+               names_fixed=changed, names_fixed_applied=bool(changed and a.apply))
+    if a.limit is not None and len(rep["items"]) > a.limit:
+        rep["items_truncated"] = len(rep["items"]) - a.limit
+        rep["items"] = rep["items"][:a.limit]
+    return rep
+
+
+def cmd_render(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from . import srt
+    from .config import export_settings
+    from .render import Exporter
+    for f in (a.video, a.sub):
+        if not os.path.exists(f):
+            raise Failed(f"Không thấy file: {f}", EXIT_USAGE)
+    dst = a.out or str(Path(a.video).with_name(Path(a.video).stem + ".vietsub.mp4"))
+    if os.path.exists(dst) and not a.overwrite:
+        raise Failed(f"File đã có: {dst} (thêm --overwrite để ghi đè, hoặc chọn --out khác)", EXIT_USAGE)
+    ex_cfg = export_settings(cfg, audio_file=a.audio or "")
+    cues = srt.parse(srt.read_text(a.sub))
+    ex = Exporter(a.video, cues, ex_cfg["style"], ex_cfg["cover"], ex_cfg["opts"], dst,
+                  progress=lambda p, s: out.progress(p, speed=s or ""), log=out.log, look=ex_cfg["look"])
+    stop.hooks.append(ex.stop)
+    stop.check()
+    r = ex.run()
+    if r == "stopped" or stop.event.is_set():
+        raise Failed("Đã dừng", EXIT_STOPPED)
+    path = r or dst
+    if not os.path.exists(path):
+        raise Failed("Xuất video lỗi (xem log)")
+    return {"out": path, "size_mb": round(os.path.getsize(path) / 1e6, 1)}
+
+
+# ====================================================================== khung chạy
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="python -m app.cli", description="Engine vietsub_video chạy không giao diện")
+    ap.add_argument("--config", help="đường dẫn settings.json (mặc định: data/settings.json của app)")
+    ap.add_argument("--stop-file", default="", help="tạo file này để yêu cầu dừng êm")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("info", help="kiểm tra engine, cấu hình, nguồn AI (không in key)")
+
+    p = sub.add_parser("download", help="tải video (kèm phụ đề có sẵn của Bilibili)")
+    p.add_argument("link")
+    p.add_argument("--out", help="thư mục lưu")
+    p.add_argument("--quality", default="Cao nhất có thể")
+    p.add_argument("--no-subs", action="store_true", help="không tải phụ đề có sẵn")
+    p.add_argument("--cookies", choices=["firefox", "edge", "chrome"], help="lấy cookie trình duyệt (Douyin hay cần)")
+
+    p = sub.add_parser("translate", help="nghe giọng (nếu là video và chưa có .zh.srt) rồi dịch")
+    p.add_argument("input", help="video hoặc file .srt gốc")
+    p.add_argument("--mode", choices=["translate", "fix"], default="translate", help="fix = chỉ dịch lại câu sót")
+    p.add_argument("--out-dir", default="")
+    p.add_argument("--only-transcribe", action="store_true", help="chỉ nghe giọng ra .zh.srt, không dịch")
+    p.add_argument("--asr", default=None, help='engine nghe giọng ("" = Gemini/Vertex; mặc định theo app)')
+    p.add_argument("--prompt", default=None, help="tên file prompt trong data/prompts")
+    p.add_argument("--glossary", default=None, help='bảng thuật ngữ (mặc định <thư mục phim>/thuat_ngu.json, "" = không dùng)')
+    p.add_argument("--batch", type=int, default=None)
+    p.add_argument("--threads", type=int, default=None)
+    p.add_argument("--rpm", type=int, default=None)
+    p.add_argument("--source", default=None, help='vd "Tiếng Trung"')
+    p.add_argument("--target", default=None, help='vd "Tiếng Việt"')
+
+    p = sub.add_parser("check", help="kiểm tra phụ đề đã dịch + sửa tên sai (báo cáo cho cổng duyệt)")
+    p.add_argument("sub", help="file .vi.srt")
+    p.add_argument("--src", default=None, help="file phụ đề gốc (mặc định tự tìm .zh.srt cạnh bên)")
+    p.add_argument("--fix-names", default="auto", help='"auto" = <thư mục phim>/sua_ten.json · đường dẫn · "" = tắt')
+    p.add_argument("--apply", action="store_true", help="ghi bản đã sửa tên vào file (giữ .bak)")
+    p.add_argument("--target", default=None)
+    p.add_argument("--limit", type=int, default=200, help="tối đa số câu liệt kê trong báo cáo")
+
+    p = sub.add_parser("render", help="in phụ đề vào video theo cài đặt tab Xuất video")
+    p.add_argument("video")
+    p.add_argument("sub")
+    p.add_argument("--out", default=None, help="mặc định <tên>.vietsub.mp4")
+    p.add_argument("--audio", default=None, help="file tiếng thay thế (vd .vi.dub.m4a)")
+    p.add_argument("--overwrite", action="store_true")
+    return ap
+
+
+COMMANDS = {"info": cmd_info, "download": cmd_download, "translate": cmd_translate,
+            "check": cmd_check, "render": cmd_render}
+
+
+def main(argv: list[str] | None = None) -> int:
+    real = sys.stdout
+    try:
+        real.reconfigure(encoding="utf-8", line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+    try:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    out = _Out(real)
+    ap = _parser()
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        if e.code not in (0, None):
+            out.emit("error", msg="Sai tham số (xem --help)", code=EXIT_USAGE)
+            return EXIT_USAGE
+        return EXIT_OK
+    sys.stdout = sys.stderr                  # print lạc của thư viện không làm hỏng JSON Lines
+    stop = Stop(a.stop_file)
+    t0 = time.monotonic()
+    out.emit("start", cmd=a.cmd, protocol=PROTOCOL, pid=os.getpid())
+    try:
+        from .config import load_config
+        try:
+            cfg, failed = load_config(a.config)
+        except (OSError, ValueError) as e:
+            raise Failed(f"Không đọc được cấu hình: {e}", EXIT_CONFIG)
+        if failed:
+            out.log("⚠ Không giải mã được key của: " + ", ".join(failed) + " (mở app trên đúng tài khoản Windows để nhập lại)")
+        res = COMMANDS[a.cmd](a, out, stop, cfg, failed)
+        out.emit("result", cmd=a.cmd, ok=True, seconds=round(time.monotonic() - t0, 1), data=res)
+        return EXIT_OK
+    except Failed as e:
+        out.emit("error", msg=str(e), code=e.code, stopped=e.code == EXIT_STOPPED)
+        return e.code
+    except KeyboardInterrupt:
+        out.emit("error", msg="Đã dừng", code=EXIT_STOPPED, stopped=True)
+        return EXIT_STOPPED
+    except Exception as e:  # noqa: BLE001
+        out.emit("error", msg=f"{type(e).__name__}: {e}", code=EXIT_FAIL)
+        return EXIT_FAIL
+    finally:
+        sys.stdout = real
+
+
+if __name__ == "__main__":
+    sys.exit(main())
