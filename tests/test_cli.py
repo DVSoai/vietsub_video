@@ -42,6 +42,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(429, {"error": {"message": "rate limited"}}, {"retry-after": "0.1"})
         sys_msg = next((m["content"] for m in body["messages"] if m.get("role") == "system"), "")
         STATE.setdefault("systems", []).append(sys_msg)
+        if sys_msg.startswith("TEST-ASK"):
+            return self._send(200, {"choices": [{"message": {"content": "<think>nghĩ</think>Trả lời: " + body["messages"][-1]["content"]}}]})
         if "biên tập viên kênh YouTube" in sys_msg:            # lệnh suggest: trả JSON gợi ý
             STATE["suggest_user"] = body["messages"][-1]["content"]
             sug = {"titles": ["Bái Sư Tôn Tuyệt Sắc, Ta Vô Địch Từ Ngày Đầu", "Quý Bạch Tới Rồi, Cả Tông Môn Run Sợ"],
@@ -326,6 +328,15 @@ saved = json.loads(kf.read_text(encoding="utf-8"))["per_provider"][GROQ]
 check("C15f bật Groq: model đã ngừng tự chuyển sang model còn chạy, key giữ nguyên",
       code == 0 and r and r["entry"]["enabled"] and saved["model"] == "openai/gpt-oss-120b"
       and [k["tail"] for k in r["entry"]["keys"]] == ["1111"], so[-400:])
+
+# C17 ask: hỏi AI bằng key đã lưu, bỏ phần <think>; không có key -> thoát 3
+(tmp / "ask_sys.txt").write_text("TEST-ASK hướng dẫn", encoding="utf-8")
+(tmp / "ask_user.txt").write_text("bỏ đoạn cuối", encoding="utf-8")
+code, so, se = cli("ask", "--system-file", str(tmp / "ask_sys.txt"), "--user-file", str(tmp / "ask_user.txt"))
+r = result(so)
+check("C17 ask trả lời bằng AI (đã bỏ <think>)", code == 0 and r and r["text"] == "Trả lời: bỏ đoạn cuối", so[-300:])
+code = cli("ask", "--user-file", str(tmp / "ask_user.txt"), config=data / "empty.json")[0]
+check("C17b ask không có key -> thoát 3", code == 3, str(code))
 
 # C16 cut: bỏ đầu 2s + từ 15s tới hết -> video 13s, phụ đề dời giờ (câu trong đoạn bỏ thì mất, câu vắt qua thì cắt ngắn)
 try:

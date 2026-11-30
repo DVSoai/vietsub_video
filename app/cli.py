@@ -11,6 +11,7 @@
     python -m app.cli preview <video> [--sub file.vi.srt] [--overrides F.json] [--at 30,95] --out DIR
     python -m app.cli capcut-pack <video> <file.vi.srt> [--speed 0.8] [--voice none|auto] [--bgm]
     python -m app.cli suggest <file.vi.srt> [--video V] [--examples "tiêu đề cũ|…"] [--frames 8]
+    python -m app.cli ask --system-file S.txt --user-file U.txt
     python -m app.cli ai-keys | ai-key-add <key> [--provider auto] | ai-key-set <nhà> [--enable] [--remove N] | ai-key-test [nhà]
 
 Giao thức (xem docs/CLI.md): stdout chỉ in JSON Lines, mỗi dòng một object có "type":
@@ -413,6 +414,37 @@ def cmd_capcut_pack(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
         raise Failed(str(e), EXIT_USAGE)
 
 
+def cmd_ask(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Hỏi AI một câu bằng key đã lưu (dashboard dùng cho ô chat của job). Lần lượt thử các key đến khi được."""
+    import random
+    from .config import make_providers
+    from .providers import ProviderError, strip_thinking
+    try:
+        system = Path(a.system_file).read_text(encoding="utf-8-sig") if a.system_file else ""
+        user = Path(a.user_file).read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise Failed(f"Không đọc được file: {e}", EXIT_USAGE)
+    try:
+        provs = make_providers(cfg)
+    except ProviderError as e:
+        raise Failed(str(e), EXIT_CONFIG)
+    random.shuffle(provs)
+    errors = []
+    for p in provs[:6]:
+        stop.check()
+        p.timeout = a.timeout
+        try:
+            text = strip_thinking(p.chat(system, user) or "").strip()
+            if text:
+                return {"text": text, "provider": p.label.split(" · key")[0]}
+            errors.append(f"{p.label}: trả lời rỗng")
+        except Exception as e:  # noqa: BLE001
+            from .ai_keys import friendly_error
+            errors.append(f"{p.label.split(' · key')[0]}: {friendly_error(e, p.api_key)}")
+            out.log(f"⚠ {errors[-1]} — thử key khác")
+    raise Failed("AI không trả lời được: " + "; ".join(errors[-3:]))
+
+
 def cmd_suggest(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     """Gợi ý đăng YouTube: tiêu đề, mô tả, hashtag, chữ + prompt thumbnail (AI) và khung hình đẹp (không cần AI)."""
     from .capcut_pack import pack_dir_for
@@ -648,7 +680,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--examples", default="", help="tiêu đề cũ của kênh để bắt chước, cách nhau dấu |")
     p.add_argument("--note", default="", help="ghi chú cho AI (vd: nhấn mạnh sư tôn)")
 
-    sub.add_parser("ai-keys", help="danh sách nhà cung cấp AI + key đã lưu (chỉ 4 ký tự cuối) + link lấy key miễn phí")
+    p = sub.add_parser("ask", help="hỏi AI một câu bằng key đã lưu (ô chat của dashboard)")
+    p.add_argument("--system-file", default="", help="file .txt chứa hướng dẫn hệ thống")
+    p.add_argument("--user-file", required=True, help="file .txt chứa câu hỏi")
+    p.add_argument("--timeout", type=float, default=90, help="giây chờ mỗi lần gọi")
+
+    sub.add_parser("ai-keys",help="danh sách nhà cung cấp AI + key đã lưu (chỉ 4 ký tự cuối) + link lấy key miễn phí")
 
     p = sub.add_parser("ai-key-add", help="thêm key, kiểm tra rồi lưu + bật")
     p.add_argument("key", nargs="?", default="", help="API key (mỗi lần một key)")
@@ -672,7 +709,7 @@ def _parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"info": cmd_info, "episodes": cmd_episodes, "download": cmd_download, "translate": cmd_translate,
             "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
-            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest, "cut": cmd_cut,
+            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest, "cut": cmd_cut, "ask": cmd_ask,
             "ai-keys": cmd_ai_keys, "ai-key-add": cmd_ai_key_add, "ai-key-set": cmd_ai_key_set,
             "ai-key-test": cmd_ai_key_test}
 
