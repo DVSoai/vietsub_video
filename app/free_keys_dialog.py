@@ -6,9 +6,6 @@ cung cấp theo tiền tố key, thử gọi 1 lần, lưu và bật lên. Model
 """
 from __future__ import annotations
 
-import re
-import requests
-
 from PySide6.QtCore import QThread, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
@@ -16,56 +13,12 @@ from PySide6.QtWidgets import (
     QScrollArea, QVBoxLayout, QWidget, QMessageBox,
 )
 
-from .providers import PROVIDERS, ProviderError, current_model, make_provider, model_gone
+from .ai_keys import (  # noqa: F401  (tên cũ vẫn import được từ module này)
+    CHECK_TIMEOUT, DEFAULT_MODEL, EXTRA, KEY_PATTERNS, check_key, friendly_error, guess_provider,
+)
+from .providers import PROVIDERS, current_model
 
-# tiền tố key để tự nhận ra nhà cung cấp khi người dùng bấm Copy trên trang
-KEY_PATTERNS = {
-    "Groq (miễn phí)": r"^gsk_[A-Za-z0-9]{20,}$",
-    "Cerebras (miễn phí)": r"^csk-[A-Za-z0-9]{20,}$",
-    "NVIDIA NIM (miễn phí)": r"^nvapi-[A-Za-z0-9_\-]{20,}$",
-    "Zhipu GLM (miễn phí)": r"^[0-9a-f]{32}\.[A-Za-z0-9]{10,}$",
-    "SiliconFlow (miễn phí)": r"^sk-[a-z]{40,}$",
-    "OpenRouter": r"^sk-or-v1-[0-9a-f]{40,}$",
-    "Gemini": r"^AIza[0-9A-Za-z_\-]{30,}$",
-}
-EXTRA = {   # nhà cung cấp có gói miễn phí sẵn trong app nhưng không thuộc nhóm "(miễn phí)"
-    "Gemini": ("https://aistudio.google.com/apikey", "Google AI Studio: Gemini Flash có hạn mức miễn phí mỗi ngày."),
-    "OpenRouter": ("https://openrouter.ai/keys", "Các model có đuôi :free gọi miễn phí (giới hạn lượt/ngày)."),
-}
-
-
-def guess_provider(text: str) -> str:
-    t = (text or "").strip()
-    for name, pat in KEY_PATTERNS.items():
-        if re.match(pat, t):
-            return name
-    return ""
-
-
-CHECK_TIMEOUT = 20      # giây: kiểm tra key không được treo lâu
 _ORPHANS: list = []     # lượt kiểm tra còn chạy khi người dùng đã đóng hộp thoại (giữ tham chiếu tới lúc xong)
-
-
-def friendly_error(e: Exception, key: str = "") -> str:
-    """Thông báo lỗi ngắn, dễ hiểu, không bao giờ chứa key."""
-    msg = str(e) or type(e).__name__
-    if key:
-        msg = msg.replace(key, "…")
-    m = re.search(r"HTTP (\d{3})", msg)
-    if m:
-        code = int(m.group(1))
-        why = {400: "yêu cầu không hợp lệ (kiểm tra tên model)", 401: "key không đúng hoặc đã bị thu hồi",
-               403: "key không có quyền dùng model/dịch vụ này", 404: "không tìm thấy model hoặc địa chỉ",
-               429: "hết lượt miễn phí lúc này, thử lại sau"}.get(code)
-        if why is None:
-            why = "máy chủ nhà cung cấp đang lỗi, thử lại sau" if code >= 500 else "bị từ chối"
-        return f"HTTP {code}: {why}"
-    low = msg.lower()
-    if "timed out" in low or "timeout" in low or isinstance(e, requests.Timeout):
-        return f"Không có phản hồi sau {CHECK_TIMEOUT} giây (mạng chậm hoặc nhà cung cấp quá tải)"
-    if "lỗi mạng" in low or isinstance(e, requests.ConnectionError):
-        return "Không kết nối được tới nhà cung cấp (kiểm tra mạng)"
-    return msg[:160]
 
 
 class _Check(QThread):
@@ -75,50 +28,9 @@ class _Check(QThread):
         super().__init__()
         self.name, self.key, self.model = name, key, model
 
-    def _available(self) -> set | None:
-        """Danh sách model nhà cung cấp trả về (None nếu không hỏi được). Key sai thì ném lỗi ngay."""
-        cfg = PROVIDERS[self.name]
-        if cfg.get("kind") != "openai" or not cfg.get("base_url"):
-            return None
-        try:
-            r = requests.get(cfg["base_url"].rstrip("/") + "/models", headers={"Authorization": "Bearer " + self.key},
-                             timeout=CHECK_TIMEOUT, allow_redirects=False)
-        except requests.RequestException:
-            return None
-        if r.status_code in (401, 403):
-            raise ProviderError(f"HTTP {r.status_code}")
-        if r.status_code != 200:
-            return None
-        try:
-            return {m.get("id") for m in r.json().get("data", []) if m.get("id")}
-        except ValueError:
-            return None
-
     def run(self):
-        try:
-            wanted = current_model(self.name, self.model)
-            cands = [m for m in dict.fromkeys([wanted] + list(PROVIDERS[self.name].get("models") or [])) if m]
-            avail = self._available()
-            if avail:
-                cands = [m for m in cands if m in avail] or cands   # danh sách có thể còn ghi model đã tắt
-            last = None
-            for m in cands[:4] or [""]:
-                p = make_provider(self.name, self.key, m)
-                p.timeout = CHECK_TIMEOUT
-                try:
-                    r = p.chat("Trả lời đúng một từ tiếng Việt.", "Dịch: 你好")
-                except Exception as e:  # noqa: BLE001
-                    if model_gone(e):
-                        last = e
-                        continue                                   # model đã tắt: thử model kế tiếp
-                    raise
-                note = "" if m == wanted else f" (model cũ {wanted} đã ngừng, tự chuyển)"
-                self.done.emit(self.name, f"model {m}{note} · trả lời: {(r or '').strip()[:30] or 'OK'}", "", m)
-                return
-            self.done.emit(self.name, "", "Key đúng nhưng không model nào dùng được: "
-                           + friendly_error(last or Exception("không có model"), self.key), "")
-        except Exception as e:  # noqa: BLE001
-            self.done.emit(self.name, "", friendly_error(e, self.key), "")
+        ok, msg, used = check_key(self.name, self.key, self.model)
+        self.done.emit(self.name, msg if ok else "", "" if ok else msg, used)
 
 
 class FreeKeysDialog(QDialog):
@@ -261,7 +173,7 @@ class FreeKeysDialog(QDialog):
             return
         model = current_model(name, self._pc(name).get("model") or (PROVIDERS[name]["models"] or [""])[0])
         if not model:
-            model = "openai/gpt-oss-20b:free" if name == "OpenRouter" else ""
+            model = DEFAULT_MODEL.get(name, "")
         self.rows[name]["btn"].setEnabled(False)
         self.rows[name]["ed"].setEnabled(False)
         self.rows[name]["pending_key"] = key

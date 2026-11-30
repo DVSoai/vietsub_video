@@ -20,6 +20,10 @@ Muốn đổi cài đặt thì mở app, chỉnh rồi lưu. Key mã hoá DPAPI 
 | `capcut-pack <video> <file.vi.srt> [--speed 0.8] [--no-video] [--overrides F.json] [--bgm] [--voice none\|auto\|<id>] [--voice-speed 1.2] [--out DIR]` | Gói kéo vào CapCut: phụ đề (giãn theo tốc độ), video đã che chưa in phụ đề, nhạc nền, giọng VieNeu, `HUONG_DAN.txt` | `dir`, `files{srt, video, bgm, voice, guide}`, `cues`, `duration` |
 | `suggest <file.vi.srt> [--video V] [--overrides F.json] [--frames 8] [--no-frames] [--no-ai] [--examples "a\|b"] [--note TEXT] [--out DIR]` | Gợi ý đăng YouTube: tiêu đề, mô tả, hashtag, chữ + prompt thumbnail, mô-típ của tập, khung hình đẹp đã che chữ gốc | `titles`, `description`, `hashtags`, `thumbnail_text`, `thumbnail_prompt`, `thumbnail_prompt_vi`, `characters`, `genres`, `motifs`, `motif_names`, `frames[{at, path, score}]`, `dir`, `txt`, `json` |
 | `preview <video> [--sub vi.srt] [--overrides F.json] [--at 30,95] --out DIR` | Ảnh xem thử để duyệt trước khi xuất | `frames[{at, raw, before, after}]`, `width`, `height`, `applied{cover, regions, logo}` |
+| `ai-keys` | Mọi nhà cung cấp AI (nhà có gói miễn phí lên trước) + key đã lưu, **chỉ 4 ký tự cuối** | `providers[{name, free, signup, note, enabled, model, model_retired, models[], keys[{n, tail}], in_use, undecryptable…}]`, `in_use[]`, `problem` |
+| `ai-key-add <key> [--provider auto\|TÊN] [--model M] [--no-check]` | Thêm một key: đoán nhà theo tiền tố key, thử gọi AI một câu, rồi lưu (mã hoá DPAPI) + bật nhà đó | `provider`, `check`, `entry`, `state` |
+| `ai-key-set <nhà> [--enable\|--disable] [--model M] [--base-url URL] [--remove N]… [--remove-all]` | Bật/tắt, đổi model, xoá key số N / xoá hết. Bật mà model đã ngừng thì tự đổi sang model còn chạy | `provider`, `entry`, `state` |
+| `ai-key-test [nhà]` | Thử từng key đã lưu (mặc định mọi nhà đang dùng) | `results[{provider, n, tail, ok, msg, model}]`, `ok`, `total` |
 
 Tuỳ chọn chung (đặt **trước** tên lệnh): `--config PATH` (file settings.json khác), `--stop-file PATH` (tạo file này để dừng êm).
 Biến môi trường `VIETSUB_DATA` đổi thư mục `data/` (prompt, settings.json).
@@ -98,6 +102,12 @@ Mặc định ghi vào `<tên>_capcut/goi_y/` (hoặc `--out`):
 - `motifs` là key trong `app/genres.py` (vd `su_ton`, `he_thong`, `gia_heo`); key AI bịa ra bị bỏ.
 - Không tự vẽ ảnh thumbnail: cần key tạo ảnh (vd Gemini), sẽ thêm sau.
 
+### Key AI (`ai-*`)
+
+- Tên nhà gõ ngắn được: `groq`, `nvidia`, `tùy chỉnh` (khớp phần đầu tên).
+- Ghi `settings.json` chỉ đụng đúng nhà được sửa; nhà khác giữ nguyên, kể cả key không giải mã được.
+- App desktop đang mở thì lưu đè cấu hình nó đang giữ khi đóng: sửa key ở dashboard xong nên mở lại app.
+
 ### Thể loại và mô-típ (`app/genres.py`)
 
 - `THE_LOAI`: truyện tranh động (动态漫/漫剧), huyền huyễn (玄幻), tu tiên (修仙), nam tần sảng văn (男频爽文), đô thị tu tiên.
@@ -152,6 +162,7 @@ python -m app.cli render D:\phim\quy-bach\tap1130.mp4 D:\phim\quy-bach\tap1130.v
 - `app/detect.py`: `detect_logos()` (dò logo đứng yên theo đoạn thời gian), `boxes_filter()` / `still()` cho ảnh xem thử.
 - `config.apply_overrides()`: áp `--overrides` lên cài đặt xuất của app.
 - `app/suggest.py`: `build_suggest()` (tiêu đề, mô tả, hashtag, prompt thumbnail, khung hình đẹp); `app/genres.py`: thể loại + mô-típ.
+- `app/ai_keys.py`: danh sách nhà + link lấy key miễn phí, `check_key()`, `update_provider()` (dùng chung với hộp thoại “Kết nối AI miễn phí”).
 - `app/capcut_pack.py`: `build_pack()` cho Gói CapCut (dùng chung với nút “Gói CapCut” ở tab Xuất video).
 - Test: `python tests/run_check.py tests/test_cli.py`.
 
