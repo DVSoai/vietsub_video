@@ -145,3 +145,56 @@ def export_settings(cfg: dict, audio_file: str = "") -> dict:
     crf = [18, 20, 23][min(max(int(r.get("quality", 1)), 0), 2)]
     opts = ExportOpts(encoder="nvenc" if r.get("encoder", 0) == 1 else "x264", crf=crf, audio_file=audio_file)
     return {"style": style, "cover": cover, "opts": opts, "look": look}
+
+
+def load_overrides(path: str | None) -> dict:
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("File overrides phải là một object JSON")
+    return data
+
+
+def apply_overrides(ex: dict, ov: dict) -> dict:
+    """Ghi đè cài đặt xuất cho riêng một lần chạy (mẫu theo bộ phim của dashboard). Khoá nào thiếu thì giữ như app.
+
+    {"cover": {mode, y_pct, h_pct, x_pct, blur, box_color, box_opacity},
+     "regions": [{x_pct, y_pct, w_pct, h_pct, mode, blur, start, end, enabled}],   # thay toàn bộ danh sách vùng
+     "logo": {"path": "logo.png" | "", "pos": "tl|tr|bl|br", "size": 12, "opacity": 90},
+     "style": {font_family, size_pct, text_color, outline_color, margin_pct, align, …}}"""
+    from dataclasses import replace
+    from .render import Cover, EditRegion, SubStyle
+    if not ov:
+        return ex
+    names = lambda cls: {f.name for f in fields(cls)}  # noqa: E731
+    if isinstance(ov.get("cover"), dict):
+        ex["cover"] = replace(ex["cover"], **{k: v for k, v in ov["cover"].items() if k in names(Cover)})
+    if isinstance(ov.get("regions"), list):
+        ex["look"].regions = [_pick(EditRegion, r) for r in ov["regions"] if isinstance(r, dict)]
+    lg = ov.get("logo")
+    if isinstance(lg, dict):
+        lk = ex["look"]
+        if "path" in lg:
+            p = str(lg.get("path") or "")
+            if p and not os.path.exists(p):
+                raise FileNotFoundError(f"Không thấy file logo: {p}")
+            lk.logo = p
+        if lg.get("pos") in ("tl", "tr", "bl", "br"):
+            lk.logo_pos = lg["pos"]
+        if lg.get("size") is not None:
+            lk.logo_size = int(lg["size"])
+        if lg.get("opacity") is not None:
+            lk.logo_opacity = int(lg["opacity"])
+    if isinstance(ov.get("style"), dict):
+        st = {k: v for k, v in ov["style"].items() if k in names(SubStyle) and k != "font_files"}
+        font_changed = st.get("font_family") and st["font_family"] != ex["style"].font_family
+        ex["style"] = replace(ex["style"], **st)
+        if font_changed:
+            try:
+                from .render import font_catalog
+                ex["style"].font_files = font_catalog().get(ex["style"].font_family, [])
+            except Exception:  # noqa: BLE001
+                ex["style"].font_files = []
+    return ex

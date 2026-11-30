@@ -14,7 +14,9 @@ Muốn đổi cài đặt thì mở app, chỉnh rồi lưu. Key mã hoá DPAPI 
 | `download <link> [--out DIR] [--quality Q] [--no-subs] [--cookies firefox\|edge\|chrome]` | Tải video, Bilibili tải kèm phụ đề có sẵn | `video`, `title`, `site`, `subs[]` |
 | `translate <video\|.srt> [--mode translate\|fix] [--only-transcribe] [--asr ENGINE] [--prompt TÊN] [--glossary PATH] [--batch N] [--threads N] [--rpm N] [--source L] [--target L] [--out-dir DIR]` | Nghe giọng nếu chưa có `.zh.srt`, rồi dịch | `src`, `vi`, `cues`, `untranslated[]`, `message` |
 | `check <file.vi.srt> [--src file.zh.srt] [--fix-names auto\|PATH\|""] [--apply] [--limit N]` | Báo cáo cho cổng duyệt + sửa tên sai | `cues`, `src_cues`, `count_match`, `errors`, `warnings`, `items[]`, `names_fixed[]`, `names_fixed_applied` |
-| `render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overwrite]` | In phụ đề vào video theo tab Xuất video | `out`, `size_mb` |
+| `render <video> <file.vi.srt> [--out PATH] [--audio FILE] [--overwrite] [--overrides F.json]` | In phụ đề vào video theo tab Xuất video (ghi đè được bằng `--overrides`) | `out`, `size_mb` |
+| `detect-logo <video> [--samples 36] [--max 4]` | Dò logo / watermark **đứng yên** ở mép khung | `regions[{x_pct, y_pct, w_pct, h_pct, start, end, score}]`, `frames`, `note` |
+| `preview <video> [--sub vi.srt] [--overrides F.json] [--at 30,95] --out DIR` | Ảnh xem thử để duyệt trước khi xuất | `frames[{at, raw, before, after}]`, `width`, `height`, `applied{cover, regions, logo}` |
 
 Tuỳ chọn chung (đặt **trước** tên lệnh): `--config PATH` (file settings.json khác), `--stop-file PATH` (tạo file này để dừng êm).
 Biến môi trường `VIETSUB_DATA` đổi thư mục `data/` (prompt, settings.json).
@@ -30,6 +32,39 @@ Dịch file `tap1.zh.srt` thì ra `tap1.vi.srt` (không phải `tap1.zh.vi.srt`)
 ```json
 {"fix": [{"wrong": "Kỷ Bạch", "right": "Quý Bạch"}, {"wrong": "đồ ăn vặt", "right": "linh thạch"}]}
 ```
+
+### Ghi đè cài đặt xuất (`--overrides`)
+
+File JSON. Khoá nào không có thì giữ nguyên như cài đặt của app. Dashboard dùng file này để lưu **mẫu theo bộ phim**.
+
+```json
+{
+  "cover":   {"mode": "blur", "y_pct": 82, "h_pct": 12, "x_pct": 5, "blur": 30},
+  "regions": [{"x_pct": 0, "y_pct": 0, "w_pct": 44, "h_pct": 10, "mode": "blur", "blur": 25, "start": 0, "end": 0}],
+  "logo":    {"path": "D:\kenh\logo.png", "pos": "tr", "size": 12, "opacity": 90},
+  "style":   {"font_family": "Arial", "size_pct": 5.2, "text_color": "#FFE14D"}
+}
+```
+
+- `cover`: dải che phụ đề gốc (`mode`: `none`, `blur`, `box`, `erase`).
+- `regions`: **thay toàn bộ** danh sách vùng xoá / làm mờ (logo cũ). `start`/`end` tính bằng giây, `0/0` = cả video.
+- `logo`: logo của bạn (`path` rỗng = không chèn). File logo không tồn tại thì lệnh báo lỗi, thoát mã 2.
+
+### Dò logo và ảnh xem thử
+
+- `detect-logo` lấy mẫu 36 khung hình rải đều cả video (cỡ 480px, đen trắng), xét theo **nhiều đoạn thời gian chồng nhau**. Vùng nào **không đổi theo thời gian nhưng có nét** và nằm gần mép khung (dải trên/dưới 28%, trái/phải 22%) thì được coi là logo.
+  - Phụ đề in sẵn đổi theo từng câu nên không bị nhận nhầm. Viền đen không có nét nên cũng bị bỏ qua.
+  - Logo chỉ xuất hiện một đoạn thì trả kèm `start`/`end`.
+- **Không bắt được:**
+  - watermark **di chuyển liên tục** (kiểu chống cắt, nhảy chỗ vài giây một lần);
+  - logo nằm giữa khung;
+  - video gần như ảnh tĩnh.
+
+  Các trường hợp này `note` sẽ nhắc khoanh tay.
+- `preview` ra 3 ảnh cho mỗi thời điểm:
+  - `raw`: ảnh gốc;
+  - `before`: ảnh gốc có **khung cam** (dải che phụ đề gốc) và **khung đỏ** (vùng logo sẽ xoá/làm mờ);
+  - `after`: giống hệt khi xuất, tức đã che, đã làm mờ, có phụ đề Việt và logo của bạn.
 
 ## Giao thức đầu ra (protocol 1)
 
@@ -77,6 +112,8 @@ python -m app.cli render D:\phim\quy-bach\tap1130.mp4 D:\phim\quy-bach\tap1130.v
 - `app/config.py`: đọc settings.json, dựng nguồn AI / cài đặt dịch / cài đặt xuất video (không Qt).
 - `app/pipeline.py`: `TranslateRun` (nghe giọng + dịch) dùng chung với tab Dịch (`gui.Worker` chỉ bọc lại).
 - `app/checks.py`: `problems()`, `check_cues()`, bảng tên sai, dùng chung với bảng sửa phụ đề.
+- `app/detect.py`: `detect_logos()` (dò logo đứng yên theo đoạn thời gian), `boxes_filter()` / `still()` cho ảnh xem thử.
+- `config.apply_overrides()`: áp `--overrides` lên cài đặt xuất của app.
 - Test: `python tests/run_check.py tests/test_cli.py`.
 
 Chưa có lệnh lồng tiếng (`dub`): bước này cần người duyệt nhân vật và giọng giữa chừng, sẽ thêm sau.
