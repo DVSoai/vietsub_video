@@ -62,7 +62,7 @@ from app import theme  # noqa: E402
 from app.free_keys_dialog import FreeKeysDialog, guess_provider  # noqa: E402
 from app.providers import PROVIDERS  # noqa: E402
 
-import app.free_keys_dialog as _fk  # noqa: E402
+import app.ai_keys as _fk  # noqa: E402
 _rg = _fk.requests.get   # nhánh mới kiểm tra Groq qua https://api.groq.com/openai/v1/models (ghi cứng)
 _fk.requests.get = lambda url, **kw: _rg(url.replace("https://api.groq.com/openai/v1", BASE + "/groq"), **kw)
 for n in ("Groq (miễn phí)", "NVIDIA NIM (miễn phí)"):

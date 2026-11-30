@@ -10,6 +10,7 @@
     python -m app.cli preview <video> [--sub file.vi.srt] [--overrides F.json] [--at 30,95] --out DIR
     python -m app.cli capcut-pack <video> <file.vi.srt> [--speed 0.8] [--voice none|auto] [--bgm]
     python -m app.cli suggest <file.vi.srt> [--video V] [--examples "tiêu đề cũ|…"] [--frames 8]
+    python -m app.cli ai-keys | ai-key-add <key> [--provider auto] | ai-key-set <nhà> [--enable] [--remove N] | ai-key-test [nhà]
 
 Giao thức (xem docs/CLI.md): stdout chỉ in JSON Lines, mỗi dòng một object có "type":
 log | progress | event | result | error. Mọi thứ khác (print của thư viện) bị đẩy sang stderr.
@@ -420,6 +421,121 @@ def cmd_suggest(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
         raise Failed(str(e), EXIT_USAGE)
 
 
+# ---------------------------------------------------------------- key AI (trang Key AI của dashboard)
+def _cfg_path(a) -> str:
+    from .config import data_dir
+    return a.config or str(data_dir() / "settings.json")
+
+
+def _provider_name(name: str) -> str:
+    from .providers import PROVIDERS
+    if name in PROVIDERS:
+        return name
+    low = name.strip().lower()
+    hits = [n for n in PROVIDERS if n.lower().startswith(low) or n.split(" (")[0].lower() == low]
+    if len(hits) == 1:
+        return hits[0]
+    raise Failed(f"Không có nhà cung cấp “{name}”. Có: {', '.join(PROVIDERS)}", EXIT_USAGE)
+
+
+def cmd_ai_keys(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from .ai_keys import state
+    return state(cfg, failed)
+
+
+def cmd_ai_key_add(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Thêm một key, thử gọi AI một lần rồi lưu + bật nhà đó."""
+    from .ai_keys import check_key, entry, guess_provider, keys_of, state, tail, update_provider
+    key = (a.key or "").strip()
+    if not key:
+        raise Failed("Chưa có key", EXIT_USAGE)
+    if any(c.isspace() for c in key):
+        raise Failed("Mỗi lần chỉ thêm một key (key không được có dấu cách / xuống dòng)", EXIT_USAGE)
+    name = _provider_name(a.provider) if a.provider and a.provider != "auto" else guess_provider(key)
+    if not name:
+        raise Failed("Không đoán được key của nhà nào — hãy chọn nhà cung cấp", EXIT_USAGE)
+    pc = (cfg.get("per_provider") or {}).get(name, {})
+    msg, model = "không kiểm tra", a.model or pc.get("model", "")
+    if not a.no_check:
+        out.log(f"Thử gọi {name} bằng key …{tail(key)}")
+        ok, msg, used = check_key(name, key, a.model or pc.get("model", ""), pc.get("base_url", ""))
+        if not ok:
+            raise Failed(f"{name}: {msg}", EXIT_CONFIG)
+        model = used or model
+
+    def mutate(p):
+        ks = keys_of(p)
+        if key not in ks:
+            ks.append(key)
+        p["keys"] = "\n".join(ks)
+        p["enabled"] = True
+        if model:
+            p["model"] = model
+
+    new, failed2 = update_provider(_cfg_path(a), name, mutate)
+    return {"provider": name, "check": msg,
+            "entry": entry(name, new["per_provider"][name], new, failed2), "state": state(new, failed2)}
+
+
+def cmd_ai_key_set(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Bật/tắt, đổi model / Base URL, xoá key thứ N hoặc xoá hết key của một nhà."""
+    from .ai_keys import DEFAULT_MODEL, entry, keys_of, state, update_provider
+    from .providers import PROVIDERS, current_model
+    name = _provider_name(a.provider)
+    if a.enable and a.disable:
+        raise Failed("Chọn --enable hoặc --disable, không chọn cả hai", EXIT_USAGE)
+    have = keys_of((cfg.get("per_provider") or {}).get(name, {}))
+    bad = [n for n in a.remove if n < 1 or n > len(have)]
+    if bad:
+        raise Failed(f"Không có key số {bad[0]} (nhà này có {len(have)} key)", EXIT_USAGE)
+    if a.enable and not have and PROVIDERS[name]["kind"] != "hf_local":
+        raise Failed(f"{name} chưa có key — thêm key trước rồi mới bật", EXIT_USAGE)
+
+    def mutate(p):
+        if a.remove_all:
+            p["keys"] = ""
+            p["enabled"] = False
+        elif a.remove:
+            ks = keys_of(p)
+            p["keys"] = "\n".join(k for i, k in enumerate(ks, 1) if i not in a.remove)
+            if not keys_of(p):
+                p["enabled"] = False
+        if a.model is not None:
+            p["model"] = a.model.strip()
+        if a.base_url is not None:
+            p["base_url"] = a.base_url.strip()
+        if a.enable:
+            p["enabled"] = True
+        if a.disable:
+            p["enabled"] = False
+        if p.get("enabled"):            # bật mà chưa có model / model đã ngừng -> model gợi ý còn chạy
+            p["model"] = current_model(name, p.get("model") or (PROVIDERS[name]["models"] or [DEFAULT_MODEL.get(name, "")])[0])
+
+    new, failed2 = update_provider(_cfg_path(a), name, mutate)
+    return {"provider": name, "entry": entry(name, new["per_provider"][name], new, failed2),
+            "state": state(new, failed2)}
+
+
+def cmd_ai_key_test(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Thử từng key đã lưu của một nhà (hoặc mọi nhà đang dùng): gọi AI một câu ngắn."""
+    from .ai_keys import check_key, keys_of, tail
+    from .config import sources
+    per = cfg.get("per_provider") or {}
+    names = [_provider_name(a.provider)] if a.provider else [n for n, k, m, _ in sources(cfg) if k]
+    res = []
+    for name in names:
+        pc = per.get(name, {})
+        ks = keys_of(pc)
+        if not ks:
+            res.append({"provider": name, "n": 0, "tail": "", "ok": False, "msg": "chưa có key"})
+        for i, k in enumerate(ks, 1):
+            stop.check()
+            out.log(f"Thử {name} key {i} (…{tail(k)})")
+            ok, msg, used = check_key(name, k, pc.get("model", ""), pc.get("base_url", ""))
+            res.append({"provider": name, "n": i, "tail": tail(k), "ok": ok, "msg": msg, "model": used})
+    return {"results": res, "ok": sum(r["ok"] for r in res), "total": len(res)}
+
+
 # ====================================================================== khung chạy
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m app.cli", description="Engine vietsub_video chạy không giao diện")
@@ -504,12 +620,34 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--overrides", default=None, help="che phụ đề gốc / logo cũ trên khung hình (như render)")
     p.add_argument("--examples", default="", help="tiêu đề cũ của kênh để bắt chước, cách nhau dấu |")
     p.add_argument("--note", default="", help="ghi chú cho AI (vd: nhấn mạnh sư tôn)")
+
+    sub.add_parser("ai-keys", help="danh sách nhà cung cấp AI + key đã lưu (chỉ 4 ký tự cuối) + link lấy key miễn phí")
+
+    p = sub.add_parser("ai-key-add", help="thêm key, kiểm tra rồi lưu + bật")
+    p.add_argument("key", nargs="?", default="", help="API key (mỗi lần một key)")
+    p.add_argument("--provider", default="auto", help="tên nhà cung cấp; auto = đoán theo tiền tố key")
+    p.add_argument("--model", default="", help="model muốn dùng (mặc định: model đang lưu / gợi ý)")
+    p.add_argument("--no-check", action="store_true", help="lưu luôn, không thử gọi AI")
+
+    p = sub.add_parser("ai-key-set", help="bật/tắt, đổi model, xoá key của một nhà cung cấp")
+    p.add_argument("provider")
+    p.add_argument("--enable", action="store_true")
+    p.add_argument("--disable", action="store_true")
+    p.add_argument("--model", default=None)
+    p.add_argument("--base-url", default=None, help="chỉ cho nhà tùy chỉnh (chuẩn OpenAI)")
+    p.add_argument("--remove", type=int, action="append", default=[], help="xoá key số N (lặp lại được)")
+    p.add_argument("--remove-all", action="store_true", help="xoá hết key của nhà này và tắt")
+
+    p = sub.add_parser("ai-key-test", help="thử từng key đã lưu (mặc định: mọi nhà đang dùng)")
+    p.add_argument("provider", nargs="?", default="")
     return ap
 
 
 COMMANDS = {"info": cmd_info, "episodes": cmd_episodes, "download": cmd_download, "translate": cmd_translate,
             "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
-            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest}
+            "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest,
+            "ai-keys": cmd_ai_keys, "ai-key-add": cmd_ai_key_add, "ai-key-set": cmd_ai_key_set,
+            "ai-key-test": cmd_ai_key_test}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -84,12 +84,13 @@ zh.write_text("1\n00:00:01,000 --> 00:00:03,000\n季白来了\n\n"
 ENV = dict(os.environ, VIETSUB_DATA=str(data), PYTHONUTF8="1", QT_QPA_PLATFORM="offscreen")
 
 
-def cli(*args, config=None, timeout=120, popen=False):
+def cli(*args, config=None, timeout=120, popen=False, env=None):
     cmd = [sys.executable, "-m", "app.cli", "--config", str(config or data / "settings.json"), *args]
     if popen:
         return subprocess.Popen(cmd, cwd=ROOT, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8")
-    p = subprocess.run(cmd, cwd=ROOT, env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    p = subprocess.run(cmd, cwd=ROOT, env={**ENV, **(env or {})}, capture_output=True, text=True, encoding="utf-8",
+                       timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -269,6 +270,50 @@ check("C14 episodes: link Douyin -> 1 tập, giữ nguyên link",
       code == 0 and r and r["count"] == 1 and r["episodes"][0]["url"].startswith("https://www.douyin.com/video/"), so[-300:] + se[-200:])
 code, so, se = cli("episodes", "không phải link")
 check("C14b episodes: không có link -> thoát 2", code == 2, f"{code}")
+
+# C15 key AI: liệt kê (không lộ key), thêm key qua biến môi trường (thử gọi AI rồi mới lưu), xoá / tắt, thử key
+kf = data / "keys.json"
+GROQ, NEW = "Groq (miễn phí)", "k-new-key-98765"
+kf.write_text(json.dumps({"provider": "NVIDIA NIM (miễn phí)", "per_provider": {
+    CUSTOM: {"keys": SECRET, "model": "mock", "base_url": BASE, "enabled": False},
+    GROQ: {"keys": "gsk_old_plain_key_1111", "model": "llama-3.3-70b-versatile", "enabled": False}}},
+    ensure_ascii=False), encoding="utf-8")
+groq_before = json.loads(kf.read_text(encoding="utf-8"))["per_provider"][GROQ]
+code, so, se = cli("ai-keys", config=kf)
+r = result(so)
+by = {p["name"]: p for p in (r or {}).get("providers", [])}
+check("C15 ai-keys: đủ nhà, nhà miễn phí có link lấy key, chỉ lộ 4 ký tự cuối, báo chưa có nhà nào đang dùng",
+      code == 0 and r and by[GROQ]["free"] and by[GROQ]["signup"].startswith("https://") and by[GROQ]["keys"][0]["tail"] == "1111"
+      and by[GROQ]["model"] == "openai/gpt-oss-120b" and by[GROQ]["model_retired"] and r["problem"]
+      and SECRET not in so and "gsk_old" not in so and by["Gemini"]["free"], so[-500:])
+code, so, se = cli("ai-key-add", NEW, "--provider", "tùy chỉnh", config=kf)
+r = result(so)
+raw = json.loads(kf.read_text(encoding="utf-8"))
+ok_enc = (NEW not in kf.read_text(encoding="utf-8")) if sys.platform == "win32" else True
+check("C15b ai-key-add: thử gọi AI, lưu (mã hoá), bật nhà đó; nhà khác giữ nguyên",
+      code == 0 and r and r["entry"]["enabled"] and [k["tail"] for k in r["entry"]["keys"]] == ["-123", "8765"]
+      and CUSTOM in r["state"]["in_use"] and not r["state"]["problem"] and ok_enc
+      and raw["per_provider"][GROQ] == groq_before and NEW not in so, so[-500:] + se[-200:])
+code, so, se = cli("ai-key-test", "tùy chỉnh", config=kf)
+r = result(so)
+check("C15c ai-key-test thử từng key", code == 0 and r and r["total"] == 2 and r["ok"] == 2, so[-400:])
+code, so, se = cli("ai-key-set", CUSTOM, "--remove", "1", "--disable", config=kf)
+r = result(so)
+check("C15d ai-key-set: xoá key số 1 + tắt",
+      code == 0 and r and [k["tail"] for k in r["entry"]["keys"]] == ["8765"] and not r["entry"]["enabled"], so[-400:])
+c1 = cli("ai-key-add", config=kf)[0]
+c2 = cli("ai-key-set", "Không có nhà này", "--enable", config=kf)[0]
+c3 = cli("ai-key-set", CUSTOM, "--remove", "5", config=kf)[0]
+c4 = cli("ai-key-add", "xyz-khong-ro-nha", config=kf)[0]
+c5 = cli("ai-key-set", "Cerebras", "--enable", config=kf)[0]
+check("C15e thiếu key / sai tên nhà / sai số key / key không đoán được nhà / bật nhà chưa có key -> thoát 2",
+      (c1, c2, c3, c4, c5) == (2, 2, 2, 2, 2), f"{(c1, c2, c3, c4, c5)}")
+code, so, se = cli("ai-key-set", "groq", "--enable", config=kf)
+r = result(so)
+saved = json.loads(kf.read_text(encoding="utf-8"))["per_provider"][GROQ]
+check("C15f bật Groq: model đã ngừng tự chuyển sang model còn chạy, key giữ nguyên",
+      code == 0 and r and r["entry"]["enabled"] and saved["model"] == "openai/gpt-oss-120b"
+      and [k["tail"] for k in r["entry"]["keys"]] == ["1111"], so[-400:])
 
 srv.shutdown()
 print(f"{sum(results)}/{len(results)} PASS")
