@@ -159,6 +159,11 @@ Font: app liệt kê font trong Windows và trong thư mục `fonts` cạnh app.
 
 Thẻ **Khung hình, màu & âm thanh** (kiểu CapCut): tốc độ video, khung 9:16/16:9/1:1/4:5 nền mờ hoặc đen, phóng to, lật ngang, độ sáng, tương phản, bão hoà, làm nét, logo kênh, mờ dần đầu/cuối, nhạc nền thêm, âm lượng, giảm ồn. Che chữ có thêm chế độ **Xoá chữ (nội suy nền)**.
 
+## Chạy không giao diện (cho dashboard / script)
+
+`python -m app.cli info | download | translate | check | render` — dùng chung cài đặt với app, in kết quả dạng JSON từng dòng.
+Chi tiết lệnh, mã thoát và cách dừng: [docs/CLI.md](docs/CLI.md). Dashboard quản lý job: [admin_vietsub_video](https://github.com/DVSoai/admin_vietsub_video).
+
 ## Ghi chú
 
 - **Vertex AI:** chọn mục "Vertex AI (API key)", dán API key lấy ở Google Cloud console, mục APIs & Services > Credentials (key của chế độ Express cũng dùng được). Vertex không có lệnh liệt kê model bằng API key, nên bạn tự gõ tên model, ví dụ `gemini-2.5-flash`. App tự xin tắt bộ lọc an toàn để cảnh đánh nhau không bị chặn nhầm; nếu tài khoản không cho phép thì app tự gửi lại với bộ lọc mặc định. 

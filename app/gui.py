@@ -23,15 +23,13 @@ from . import srt, theme
 from .secure_store import protect_config, restore_config, restore_config_partial
 from .providers import PROVIDERS, ProviderError, make_provider, project_from_json
 from .transcribe import MEDIA_EXT, Transcriber, is_media
-from .translator import Settings, Stopped, Translator, load_glossary, needs_retranslation
+from .translator import Settings, Stopped, Translator, load_glossary, needs_retranslation  # noqa: F401
+from .pipeline import LANG_CODE, TranslateRun, output_path_for, source_srt_for  # noqa: F401  (tab khác import từ gui)
 
 VERTEX_LOCATIONS = ["global", "us-central1", "asia-southeast1", "asia-northeast1", "asia-east1",
                     "us-east4", "us-west1", "europe-west1", "europe-west4"]
 LANGS = ["Tiếng Trung", "Tiếng Việt", "Tiếng Anh", "Tiếng Nhật", "Tiếng Hàn", "Tiếng Thái",
          "Tiếng Indonesia", "Tiếng Pháp", "Tiếng Tây Ban Nha", "Tiếng Nga"]
-LANG_CODE = {"Tiếng Việt": "vi", "Tiếng Anh": "en", "Tiếng Trung": "zh", "Tiếng Nhật": "ja",
-             "Tiếng Hàn": "ko", "Tiếng Thái": "th", "Tiếng Indonesia": "id", "Tiếng Pháp": "fr",
-             "Tiếng Tây Ban Nha": "es", "Tiếng Nga": "ru"}
 NO_PROMPT = "(Không dùng prompt riêng)"
 STEPS = [("audio", "Tách tiếng"), ("listen", "Nghe giọng"), ("translate", "Dịch"),
          ("fix", "Dịch bù"), ("save", "Lưu file")]
@@ -50,19 +48,9 @@ PROMPTS = DATA / "prompts"
 CONFIG = DATA / "settings.json"
 
 
-def source_srt_for(inp: str, out_dir: str, source_lang: str) -> str:
-    """File phụ đề gốc tạo ra từ video (vd: tap1.zh.srt)."""
-    return output_path_for(inp, out_dir, source_lang)
-
-
-def output_path_for(inp: str, out_dir: str, target_lang: str) -> str:
-    p = Path(inp)
-    folder = Path(out_dir) if out_dir else p.parent
-    return str(folder / f"{p.stem}.{LANG_CODE.get(target_lang, 'out')}.srt")
-
-
 # ---------------------------------------------------------------- worker
 class Worker(QThread):
+    """Bọc pipeline.TranslateRun (không Qt) thành QThread + signal cho giao diện."""
     log = Signal(str)
     event = Signal(dict)
     progress = Signal(int, int)
@@ -77,95 +65,15 @@ class Worker(QThread):
         self.asr_engine = ""
         self.stop_event = threading.Event()
 
-    def _source_cues(self, path: str) -> list:
-        """Phụ đề gốc: đọc file .srt, hoặc nghe giọng từ video (có sẵn .zh.srt thì dùng lại)."""
-        if not is_media(path):
-            return srt.parse(srt.read_text(path))
-        src = source_srt_for(path, self.out_dir, self.settings.source_lang)
-        if os.path.exists(src) and (self.mode == "fix" or not self.only_transcribe):
-            if self.mode == "fix" or os.path.getmtime(src) >= os.path.getmtime(path):
-                self.log.emit(f"  Dùng lại phụ đề gốc đã nghe: {Path(src).name}")
-                return srt.parse(srt.read_text(src))
-        if self.mode == "fix":
-            return []
-        tc = Transcriber(self.providers, self.settings.source_lang, self.settings.custom_prompt,
-                         threads=min(self.settings.threads, 8), stop=self.stop_event, engine=self.asr_engine,
-                         log=self.log.emit, progress=self.progress.emit, event=self.event.emit)
-        cues = tc.run(path)
-        if self.stop_event.is_set():
-            raise Stopped()
-        if cues:
-            Path(src).parent.mkdir(parents=True, exist_ok=True)
-            with open(src, "w", encoding="utf-8-sig", newline="\r\n") as f:
-                f.write(srt.compose(cues))
-            self.log.emit(f"  ✔ Đã nghe xong {len(cues)} câu → {src}")
-        return cues
-
     def stop(self):
         self.stop_event.set()
 
     def run(self):
-        tr = Translator(self.providers, self.settings, self.stop_event)
-        tr.cb.log = self.log.emit
-        tr.cb.progress = self.progress.emit
-        tr.cb.event = self.event.emit
-        ok = 0
-        try:
-            for fi, path in enumerate(self.files, 1):
-                if self.stop_event.is_set():
-                    break
-                self.file_progress.emit(fi, len(self.files))
-                self.event.emit({"type": "file", "name": Path(path).name, "i": fi, "n": len(self.files)})
-                self.log.emit(f"━━ [{fi}/{len(self.files)}] {Path(path).name}")
-                cues = self._source_cues(path)
-                if not cues:
-                    self.log.emit("  ✖ Không có câu phụ đề nào (file rỗng hoặc video không có lời thoại)")
-                    continue
-                if self.only_transcribe and is_media(path) and self.mode == "translate":
-                    ok += 1
-                    continue
-                out = output_path_for(path, self.out_dir, self.settings.target_lang)
-                if self.mode == "translate":
-                    res = tr.translate_cues(cues)
-                else:  # fix: chỉ dịch lại câu sót trong file output đã có
-                    if not os.path.exists(out):
-                        self.log.emit(f"  ✖ Chưa có file kết quả: {out}")
-                        continue
-                    old = {i + 1: c.text for i, c in enumerate(srt.parse(srt.read_text(out)))}
-                    if len(old) != len(cues):
-                        self.log.emit(f"  ⚠ Số câu khác nhau (gốc {len(cues)}, đã dịch {len(old)}) — so theo thứ tự")
-                    self.event.emit({"type": "stage", "stage": "fix", "text": "Đang so file gốc với file đã dịch"})
-                    miss = [c.index for c in cues
-                            if needs_retranslation(c.text, old.get(c.index), self.settings.source_lang)]
-                    self.log.emit(f"  Tìm thấy {len(miss)} câu dịch sót")
-                    if not miss:
-                        ok += 1
-                        continue
-                    res = tr.translate_cues(cues, only_ids=miss, existing=old)
-                left = [c.index for c in cues
-                        if needs_retranslation(c.text, res.get(c.index), self.settings.source_lang)]
-                new_cues = [srt.Cue(c.index, c.start, c.end, res.get(c.index) or c.text, c.extra)
-                            for c in cues]
-                self.event.emit({"type": "stage", "stage": "save", "text": f"Đang lưu {Path(out).name}"})
-                Path(out).parent.mkdir(parents=True, exist_ok=True)
-                with open(out, "w", encoding="utf-8-sig", newline="\r\n") as f:
-                    f.write(srt.compose(new_cues))
-                msg = f"  ✔ Đã lưu {out}"
-                if left:
-                    preview = ", ".join(map(str, left[:15])) + ("…" if len(left) > 15 else "")
-                    msg += f"\n  ⚠ Còn {len(left)} câu chưa dịch được (giữ nguyên bản gốc): {preview}"
-                self.log.emit(msg)
-                ok += 1
-        except Stopped:
-            self.done.emit("Đã dừng.")
-            return
-        except ProviderError as e:
-            self.done.emit(f"Lỗi API (không thử lại được): {e}")
-            return
-        except Exception as e:  # noqa: BLE001
-            self.done.emit(f"Lỗi: {type(e).__name__}: {e}")
-            return
-        self.done.emit("Đã dừng." if self.stop_event.is_set() else f"Xong {ok}/{len(self.files)} file.")
+        job = TranslateRun(self.mode, self.files, self.out_dir, self.providers, self.settings,
+                           only_transcribe=self.only_transcribe, asr_engine=self.asr_engine,
+                           stop_event=self.stop_event, log=self.log.emit, event=self.event.emit,
+                           progress=self.progress.emit, file_progress=self.file_progress.emit)
+        self.done.emit(job.run())
 
 
 class Task(QThread):
