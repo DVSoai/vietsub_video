@@ -11,6 +11,7 @@ Muốn đổi cài đặt thì mở app, chỉnh rồi lưu. Key mã hoá DPAPI 
 | Lệnh | Việc | Kết quả (`data` của dòng `result`) |
 |---|---|---|
 | `info` | Kiểm tra engine, cấu hình, nguồn AI (không in key) | `protocol`, `data_dir`, `providers[{name, keys, model}]`, `bili_login`, `ffmpeg`… |
+| `episodes <link>` | Danh sách tập của link: video nhiều phần (P1, P2…) hoặc tuyển tập (合集). Trang khác Bilibili = 1 tập | `title`, `kind` (`single`/`pages`/`season`), `count`, `current` (tập link đang trỏ tới), `episodes[{n, url, title, duration}]` |
 | `download <link> [--out DIR] [--quality Q] [--no-subs] [--cookies firefox\|edge\|chrome]` | Tải video, Bilibili tải kèm phụ đề có sẵn | `video`, `title`, `site`, `subs[]` |
 | `translate <video\|.srt> [--mode translate\|fix] [--only-transcribe] [--asr ENGINE] [--prompt TÊN] [--glossary PATH] [--batch N] [--threads N] [--rpm N] [--source L] [--target L] [--out-dir DIR]` | Nghe giọng nếu chưa có `.zh.srt`, rồi dịch | `src`, `vi`, `cues`, `untranslated[]`, `message` |
 | `check <file.vi.srt> [--src file.zh.srt] [--fix-names auto\|PATH\|""] [--apply] [--limit N]` | Báo cáo cho cổng duyệt + sửa tên sai | `cues`, `src_cues`, `count_match`, `errors`, `warnings`, `items[]`, `names_fixed[]`, `names_fixed_applied` |

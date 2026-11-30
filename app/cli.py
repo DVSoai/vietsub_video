@@ -1,6 +1,7 @@
 """Chạy engine không cần giao diện — mỗi lệnh là một bước (node) của quy trình trên dashboard.
 
     python -m app.cli info
+    python -m app.cli episodes <link>
     python -m app.cli download <link> [--out DIR] [--quality "Tối đa 720p"] [--no-subs]
     python -m app.cli translate <video|.srt> [--mode translate|fix] [--asr ENGINE] [--prompt TÊN] ...
     python -m app.cli check <file.vi.srt> [--src file.zh.srt] [--fix-names auto|PATH] [--apply]
@@ -122,6 +123,31 @@ def cmd_info(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
         "source_lang": cfg.get("source", "Tiếng Trung"),
         "target_lang": cfg.get("target", "Tiếng Việt"),
     }
+
+
+def cmd_episodes(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    """Danh sách tập của một link: video nhiều phần (P1, P2…) hoặc tuyển tập (合集). Link trang khác = 1 tập."""
+    from .bilibili import BiliError
+    from .config import make_bili
+    from .sources import extract
+    try:
+        url, site = extract(a.link)
+    except ValueError as e:
+        raise Failed(str(e), EXIT_USAGE)
+    if site != "Bilibili":
+        return {"site": site, "title": "", "kind": "single", "count": 1,
+                "episodes": [{"n": 1, "url": url, "title": "", "duration": 0}]}
+    bili = make_bili(cfg)
+    try:
+        bvid, p = bili.resolve(url)
+        title, parts = bili.parts(bvid)
+    except BiliError as e:
+        raise Failed(str(e))
+    kind = "single" if len(parts) <= 1 else ("pages" if "?p=" in parts[0].url else "season")
+    eps = [{"n": x.index or i, "url": x.url, "title": x.title, "duration": x.duration} for i, x in enumerate(parts, 1)]
+    cur = next((e["n"] for e in eps if bvid in e["url"] and (kind != "pages" or e["url"].endswith(f"?p={p or 1}"))), 1)
+    out.log(f"{title}: {len(eps)} tập" + (f" (link đang ở tập {cur})" if len(eps) > 1 else ""))
+    return {"site": site, "title": title, "kind": kind, "count": len(eps), "current": cur, "episodes": eps}
 
 
 def cmd_download(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
@@ -403,6 +429,9 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("info", help="kiểm tra engine, cấu hình, nguồn AI (không in key)")
 
+    p = sub.add_parser("episodes", help="liệt kê các tập của link (nhiều phần P1, P2… hoặc tuyển tập 合集)")
+    p.add_argument("link")
+
     p = sub.add_parser("download", help="tải video (kèm phụ đề có sẵn của Bilibili)")
     p.add_argument("link")
     p.add_argument("--out", help="thư mục lưu")
@@ -478,7 +507,7 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
-COMMANDS = {"info": cmd_info, "download": cmd_download, "translate": cmd_translate,
+COMMANDS = {"info": cmd_info, "episodes": cmd_episodes, "download": cmd_download, "translate": cmd_translate,
             "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
             "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest}
 
