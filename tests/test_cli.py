@@ -252,7 +252,7 @@ try:
     txt = (sdir / "tieu_de_mo_ta.txt").read_text(encoding="utf-8-sig") if (sdir / "tieu_de_mo_ta.txt").exists() else ""
     ok = (code == 0 and r and r["titles"][0].startswith("Bái Sư Tôn") and r["hashtags"][0] == "#tutien"
           and r["thumbnail_text"][0] == "QUÝ BẠCH\nTỚI RỒI" and 1 <= len(r["frames"]) <= 4
-          and all(Path(f["path"]).exists() for f in r["frames"]) and r.get("motifs") == ["su_ton", "he_thong"] and "TIÊU ĐỀ GỢI Ý" in txt and "PROMPT TẠO THUMBNAIL" in txt and "Bái Sư Tôn Tuyệt Sắc, Ta Một Bước" in txt
+          and all(Path(f["path"]).exists() for f in r["frames"]) and r.get("motifs") == ["su_ton", "he_thong"] and r.get("motif_names") == ["Sư tôn tuyệt sắc", "Hệ thống"] and "TIÊU ĐỀ GỢI Ý" in txt and "PROMPT TẠO THUMBNAIL" in txt and "Bái Sư Tôn Tuyệt Sắc, Ta Một Bước" in txt
           and "10 Đồ Đệ Phản Bội" in STATE.get("suggest_user", ""))
     check("C13 suggest ra tiêu đề, hashtag, mô-típ (bỏ key lạ), chữ + prompt thumbnail, khung hình đẹp và file tieu_de_mo_ta.txt",
           ok, so[-600:] + se[-300:])

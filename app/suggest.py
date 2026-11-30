@@ -102,6 +102,7 @@ def suggest_text(providers: list, vi_srt: str, examples: list[str] | None = None
             "characters": [c for c in data.get("characters") or [] if isinstance(c, dict) and c.get("name")][:10],
             "genres": [str(g) for g in data.get("genres") or []][:8],
             "motifs": [m.key for m in find(data.get("motifs"))][:6],
+            "motif_names": [m.name for m in find(data.get("motifs"))][:6],
         }
     raise RuntimeError("Không nguồn AI nào trả được gợi ý" + (f": {last}" if last else ""))
 
