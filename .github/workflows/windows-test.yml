@@ -57,6 +57,9 @@ jobs:
       - name: test_cli (engine chạy không giao diện cho dashboard)
         if: always()
         run: python tests/run_check.py tests/test_cli.py
+      - name: test_capcut_pack (Gói CapCut: phụ đề giãn tốc độ, video đã che, giọng đúng thời điểm)
+        if: always()
+        run: python tests/run_check.py tests/test_capcut_pack.py
       - name: test_ui_redesign (điều hướng, cắt video, sửa phụ đề, tự động từ link)
         if: always()
         run: python tests/run_check.py tests/test_ui_redesign.py
