@@ -169,7 +169,7 @@ def build_pack(video: str, vi_srt: str, out_dir: str, ex_cfg: dict | None = None
         ex = ex_cfg or {"style": SubStyle(), "cover": Cover(), "opts": ExportOpts(), "look": Look()}
         look = replace(ex["look"], speed=speed, fade=0.0, music="")
         vout = os.path.join(out_dir, f"{stem}.capcut.mp4")
-        exp = Exporter(video, [], ex["style"], ex["cover"], replace(ex["opts"], audio_file=""), vout,
+        exp = Exporter(video, [], ex["style"], ex["cover"], replace(ex["opts"], audio_file="", mute_audio=True), vout,
                        progress=lambda p, s: progress(10 + p * 0.5, "video"), log=log, look=look)
         if stop is not None:
             threading.Thread(target=lambda: (stop.wait(), exp.stop()), daemon=True).start()
@@ -200,13 +200,13 @@ def build_pack(video: str, vi_srt: str, out_dir: str, ex_cfg: dict | None = None
         name=stem, video_file=Path(video_file).name, cues=cues, srt_file=Path(srt_out).name,
         video_note=("" if make_video else
                     (f" — nhớ chỉnh Tốc độ video = {speed:g}x vì phụ đề đã giãn theo tốc độ này" if abs(speed - 1) > 0.005
-                     else "") + " — rồi che phụ đề gốc (nhân đôi lớp video + hiệu ứng Blur + Mask)"),
+                     else "") + " — rồi tắt tiếng video gốc và che phụ đề gốc (nhân đôi lớp video + hiệu ứng Blur + Mask)"),
         voice_step=("Kéo giong_viet.wav vào timeline ở 0:00 (đã khớp từng câu, không cần gộp đoạn)."
                     if voice is not None else
                     "Chọn tất cả phụ đề → Text to speech (Văn bản thành giọng nói) → chọn giọng (vd “Cô gái hoạt ngôn”) "
-                    "→ Áp dụng; chỉnh Tốc độ giọng (vd 120%) nếu câu đọc không kịp. Rồi tắt tiếng video gốc."),
-        bgm_step=("kéo nhac_nen.wav vào timeline ở 0:00 và tắt tiếng lớp video gốc." if bgm else
-                  "chuột phải video → Remove vocals (Tách giọng) nếu muốn bỏ giọng gốc."),
+                    "→ Áp dụng; chỉnh Tốc độ giọng (vd 120%) nếu câu đọc không kịp."),
+        bgm_step=("kéo nhac_nen.wav vào timeline ở 0:00." if bgm else
+                  "Gói không có file nhạc nền riêng."),
     )
     gpath = os.path.join(out_dir, "HUONG_DAN.txt")
     with open(gpath, "w", encoding="utf-8-sig", newline="\r\n") as f:
