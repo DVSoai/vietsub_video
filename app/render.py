@@ -150,6 +150,7 @@ class ExportOpts:
     preset: str = "veryfast"
     audio_copy: bool = True
     audio_file: str = ""         # file tiếng thay thế (vd: tiếng lồng .vi.dub.m4a); rỗng = tiếng gốc
+    mute_audio: bool = False
 
 
 @dataclass
@@ -612,16 +613,16 @@ class Exporter:
             lk = self.look
             dur = info["duration"] / lk.speed if lk.speed else info["duration"]
             _prepare(tmp, scale_cues(self.cues, lk.speed), self.style, info)
-            ext_audio = bool(self.opts.audio_file and os.path.exists(self.opts.audio_file))
+            ext_audio = not self.opts.mute_audio and bool(self.opts.audio_file and os.path.exists(self.opts.audio_file))
             n_in = 2 if ext_audio else 1
             logo_idx = music_idx = None
             look_in = []
             if lk.logo and os.path.exists(lk.logo):
                 logo_idx = n_in; n_in += 1; look_in += ["-i", os.path.abspath(lk.logo)]
-            if lk.music and os.path.exists(lk.music):
+            if not self.opts.mute_audio and lk.music and os.path.exists(lk.music):
                 music_idx = n_in; n_in += 1; look_in += ["-stream_loop", "-1", "-i", os.path.abspath(lk.music)]
             graph = filter_graph(info, self.cover, with_subs=True, look=lk, logo_idx=logo_idx, duration=dur)
-            has_a = info["has_audio"] or ext_audio
+            has_a = not self.opts.mute_audio and (info["has_audio"] or ext_audio)
             if has_a and lk.any_audio():
                 graph += ";" + audio_graph("1:a:0" if ext_audio else "0:a:0", lk, music_idx, dur)
             out_abs = os.path.abspath(self.out)
@@ -632,6 +633,8 @@ class Exporter:
                 src = "[a]" if filtered_a else ("1:a:0" if ext_audio else "0:a:0?")
                 audio = (["-map", src, "-c:a", "copy"] if copy_audio else
                          ["-map", src, "-c:a", "aac", "-b:a", "192k"])
+                if self.opts.mute_audio:
+                    audio = ["-an"]
                 extra_in = ["-i", os.path.abspath(self.opts.audio_file)] if ext_audio else []
                 args = [ffmpeg_exe(), "-hide_banner", "-y", "-i", os.path.abspath(self.video), *extra_in, *look_in,
                         "-filter_complex", graph, "-map", "[v]", *self._vcodec(), *audio,
@@ -639,8 +642,9 @@ class Exporter:
                         "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_abs]
                 self.log(f"  ffmpeg: {info['w']}x{info['h']}, {info['duration']:.0f}s, "
                          f"{'NVENC' if self.opts.encoder == 'nvenc' else 'x264 ' + self.opts.preset}"
-                         f", âm thanh {'lồng tiếng' if ext_audio else 'gốc'} "
-                         f"{'(giữ nguyên)' if copy_audio else '(nén lại AAC)'}")
+                         + (", không có âm thanh" if self.opts.mute_audio else
+                            f", âm thanh {'lồng tiếng' if ext_audio else 'gốc'} "
+                            f"{'(giữ nguyên)' if copy_audio else '(nén lại AAC)'}"))
                 code, err = self._exec(args, tmp, dur)
                 if self.stopped.is_set():
                     return "stopped"
