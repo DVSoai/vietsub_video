@@ -720,7 +720,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--voice", default="vi-VN-HoaiMyNeural")
     p.add_argument("--rate", type=int, default=12)
-    p.add_argument("--original-volume", type=int, default=15)
+    p.add_argument("--original-volume", type=int, default=0)
 
     p = sub.add_parser("capcut-pack", help="gói kéo-thả vào CapCut: phụ đề, video đã che, nhạc nền, giọng đọc")
     p.add_argument("video")
