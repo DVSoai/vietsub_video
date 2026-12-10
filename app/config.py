@@ -182,8 +182,10 @@ def apply_overrides(ex: dict, ov: dict) -> dict:
             if p and not os.path.exists(p):
                 raise FileNotFoundError(f"Không thấy file logo: {p}")
             lk.logo = p
-        if lg.get("pos") in ("tl", "tr", "bl", "br"):
+        if lg.get("pos") in ("tl", "tr", "bl", "br", "cover"):
             lk.logo_pos = lg["pos"]
+        if lk.logo_pos == "cover":
+            lk.logo_cover_y = min(100, max(0, ex["cover"].y_pct + ex["cover"].h_pct / 2))
         if lg.get("size") is not None:
             lk.logo_size = int(lg["size"])
         if lg.get("opacity") is not None:

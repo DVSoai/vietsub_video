@@ -66,6 +66,10 @@ class BiliError(Exception):
     pass
 
 
+class CdnRejected(BiliError):
+    """Ít nhất một CDN đã từ chối luồng bằng HTTP 403 hoặc 567."""
+
+
 @dataclass
 class Video:
     bvid: str
@@ -396,16 +400,29 @@ class Bili:
             raise BiliError(f"Không lấy được thông tin video (mã {data.get('code')}: {data.get('message')})")
         return data["data"]
 
-    def streams(self, bvid: str, cid: int, max_h: int = 4320) -> dict:
+    def streams(self, bvid: str, cid: int, max_h: int = 4320, *, html5_mp4: bool = False) -> dict:
         """Chọn luồng hình (ưu tiên H.264) + luồng tiếng tốt nhất mà khách được xem."""
         # try_look=1: khách chưa đăng nhập vẫn được luồng 720p/1080p (chế độ “xem thử” của trình phát)
         params = {"bvid": bvid, "cid": cid, "qn": 127, "fnval": 4048, "fnver": 0, "fourk": 1, "try_look": 1}
+        if html5_mp4:
+            params.update(platform="html5", fnval=1, fourk=0,
+                          qn=80 if max_h >= 1080 else 64 if max_h >= 720 else 32)
         data = self._get("/x/player/playurl", params)
         if data.get("code") in (-412, -352, -403):
             data = self._get("/x/player/wbi/playurl", self._sign(params))
         if data.get("code") != 0:
             raise BiliError(f"Bilibili không cho lấy luồng phát (mã {data.get('code')}: {data.get('message')})")
         d = data.get("data") or {}
+        if html5_mp4:
+            parts = d.get("durl") or []
+            if len(parts) != 1:
+                raise BiliError("HTML5 không trả một file MP4 hoàn chỉnh")
+            part = parts[0]
+            urls = [u for u in [part.get("url"), *(part.get("backup_url") or [])]
+                    if u and urllib.parse.urlsplit(u).path.lower().endswith(".mp4")]
+            if not urls:
+                raise BiliError("HTML5 không trả URL MP4 trực tiếp")
+            return {"single": urls}
         dash = d.get("dash")
         if not dash:
             durl = d.get("durl") or []
@@ -420,17 +437,16 @@ class Bili:
         ok = [v for v in vids if (v.get("height") or 0) <= max_h] or vids
         if not ok:
             raise BiliError("Không có luồng hình nào")
-        best_h = max(v.get("height") or 0 for v in ok)
-        same = [v for v in ok if (v.get("height") or 0) == best_h]
-        avc = [v for v in same if str(v.get("codecs", "")).startswith("avc")]
-        v = max(avc or same, key=lambda x: x.get("bandwidth") or 0)
+        ok.sort(key=lambda v: (v.get("height") or 0, str(v.get("codecs", "")).startswith("avc"),
+                               v.get("bandwidth") or 0), reverse=True)
         auds = [a for a in (dash.get("audio") or []) if urls(a)]
         flac = ((dash.get("flac") or {}).get("audio"))
         if flac and urls(flac):
             auds.append(flac)
-        a = max(auds, key=lambda x: x.get("bandwidth") or 0) if auds else None
-        return {"video": urls(v), "audio": urls(a) if a else [], "height": best_h,
-                "codec": str(v.get("codecs", "")), "duration": int(dash.get("duration") or 0)}
+        auds.sort(key=lambda a: a.get("bandwidth") or 0, reverse=True)
+        return {"video": [{"urls": urls(v), "height": v.get("height") or 0,
+                           "codec": str(v.get("codecs") or "")} for v in ok],
+                "audio": [{"urls": urls(a)} for a in auds]}
 
     def cid_for(self, url: str) -> tuple[str, int, int, int]:
         """Link video (có thể có ?p=N) -> (bvid, cid, p, số phần)."""
@@ -563,9 +579,9 @@ class Bili:
             raise BiliError("File phụ đề của Bilibili không đúng định dạng")
         return body
 
-    def image(self, url: str) -> bytes:
-        """Ảnh bìa (bản thu nhỏ của máy chủ ảnh Bilibili cho nhẹ)."""
-        if "hdslb.com" in url and "@" not in url:
+    def image(self, url: str, *, original: bool = False) -> bytes:
+        """Lấy ảnh bìa. Danh sách dùng ảnh thu nhỏ; xuất PNG dùng ảnh gốc."""
+        if not original and "hdslb.com" in url and "@" not in url:
             try:
                 r = self.s.get(url + "@320w_180h_1c.jpg", timeout=20)
                 if r.status_code == 200 and r.content:
@@ -662,7 +678,16 @@ class Downloader:
         errs = []
         if self.bili and re.search(r"BV[0-9A-Za-z]{10}", job.url):
             try:
-                self._run_native(job)
+                try:
+                    self._run_native(job)
+                except CdnRejected as e:
+                    if job.quality.startswith("Chỉ âm thanh"):
+                        raise
+                    self.log(f"  ⚠ Luồng phát lỗi: {e} → thử MP4 HTML5")
+                    try:
+                        self._run_native(job, html5_mp4=True)
+                    except BiliError as fallback:
+                        raise BiliError(f"{e} | MP4 HTML5: {fallback}") from fallback
                 self.on_update(job)
                 return
             except _Stopped:
@@ -693,8 +718,12 @@ class Downloader:
 
     def _fetch(self, sess, urls: list[str], dst: str, job: DownloadJob, key: str):
         last = None
+        blocked = None
+        rejected = set()
         for attempt in range(3):
-            for u in urls:
+            for u in dict.fromkeys(urls):
+                if u in rejected:
+                    continue
                 if self._halt(job):
                     raise _Stopped()
                 try:
@@ -702,9 +731,19 @@ class Downloader:
                     hdr = {"Range": f"bytes={have}-"} if have else {}
                     with sess.get(u, headers=hdr, stream=True, timeout=30) as r:
                         if r.status_code == 416:
-                            return
+                            expected = r.headers.get("Content-Range", "").strip()
+                            if have and expected == f"bytes */{have}":
+                                return
+                            if have:
+                                os.remove(dst)
+                            raise BiliError("CDN từ chối mốc tải tiếp, sẽ tải lại từ đầu")
                         if r.status_code not in (200, 206):
-                            raise BiliError(f"HTTP {r.status_code}")
+                            host = urllib.parse.urlsplit(r.url).hostname or "CDN"
+                            if r.status_code in (403, 567):
+                                rejected.add(u)
+                                blocked = CdnRejected(f"HTTP {r.status_code} ({host})")
+                                raise blocked
+                            raise BiliError(f"HTTP {r.status_code} ({host})")
                         if r.status_code == 200:
                             have = 0
                         total = have + int(r.headers.get("content-length") or 0)
@@ -728,11 +767,39 @@ class Downloader:
                     raise
                 except Exception as e:  # noqa: BLE001
                     last = e
+            if all(u in rejected for u in urls):
+                break
             for _ in range(int(15 * (attempt + 1))):     # chờ 1.5 s, 3 s… nhưng vẫn nghe lệnh dừng
                 if self._halt(job):
                     raise _Stopped()
                 time.sleep(0.1)
-        raise BiliError(f"Không tải được luồng {key}: {last}")
+        detail = f"Không tải được luồng {key}: {last}"
+        if blocked:
+            if last is not blocked:
+                detail += f" | {blocked}"
+            raise CdnRejected(detail) from last
+        raise BiliError(detail) from last
+
+    def _fetch_variant(self, sess, variants, dst, job: DownloadJob, key: str):
+        from pathlib import Path
+
+        last = None
+        blocked = None
+        for index, variant in enumerate(variants):
+            # Dữ liệu tải dở chỉ có thể nối trong cùng một luồng.
+            target = dst if index == 0 else f"{dst}.alt"
+            if index:
+                Path(target).unlink(missing_ok=True)
+                job._phase.pop(key, None)
+            try:
+                self._fetch(sess, variant["urls"], target, job, key)
+                return variant, target
+            except BiliError as e:
+                self.log(f"  ⚠ {key} · luồng {index + 1}/{len(variants)}: {e}")
+                if isinstance(e, CdnRejected):
+                    blocked = e
+                last = e
+        raise blocked or last or BiliError(f"Không có luồng {key}")
 
     def _progress(self, job, key, speed):
         tot = sum(t for _, t in job._phase.values() if t)
@@ -767,34 +834,41 @@ class Downloader:
             self.log(f"  ⚠ Không lấy được phụ đề ({job.title}): {e}")
             return " · không lấy được phụ đề" + (" (cần đăng nhập)" if not self.bili.logged_in() else "")
 
-    def _run_native(self, job: DownloadJob):
+    def _run_native(self, job: DownloadJob, *, html5_mp4: bool = False):
         bvid, cid, p, n_pages = self.bili.cid_for(job.url)
         meta = self.bili.video_meta(bvid)
         audio_only = job.quality.startswith("Chỉ âm thanh")
-        st = self.bili.streams(bvid, cid, MAX_H.get(job.quality, 4320))
         base = os.path.join(job.out_dir, f"{_safe_name(job.title) or bvid} [{bvid}" + (f"_p{p}" if n_pages > 1 else "") + "]")
         out = base + (".m4a" if audio_only else ".mp4")
         if os.path.exists(out) and os.path.getsize(out) > 0:
             note = self._save_subs(job, bvid, cid, base) if job.subs else ""
             job.file, job.state, job.pct, job.info = out, "done", 100.0, f"Đã có sẵn · {os.path.basename(out)}{note}"
             return
+        st = self.bili.streams(bvid, cid, MAX_H.get(job.quality, 4320), html5_mp4=html5_mp4)
+        height = 0
         sess = self._http()
         tmp_v, tmp_a = base + ".video.part", base + ".audio.part"
-        job.temps = [tmp_v, tmp_a]
+        tmp_mp4 = base + ".html5.part"
+        job.temps = [tmp_v, tmp_a, f"{tmp_v}.alt", f"{tmp_a}.alt", tmp_mp4]
         if "single" in st:
-            self._fetch(sess, st["single"], tmp_v, job, "file")
-            os.replace(tmp_v, out)
+            source = tmp_mp4 if html5_mp4 else tmp_v
+            if html5_mp4:
+                job._phase.clear()
+            self._fetch(sess, st["single"], source, job, "file")
+            os.replace(source, out)
         else:
+            video, audio = None, None
             if not audio_only:
-                self._fetch(sess, st["video"], tmp_v, job, "video")
+                variant, video = self._fetch_variant(sess, st["video"], tmp_v, job, "video")
+                height = variant["height"]
             if st["audio"]:
-                self._fetch(sess, st["audio"], tmp_a, job, "audio")
+                _, audio = self._fetch_variant(sess, st["audio"], tmp_a, job, "audio")
             job.info = "Đang ghép hình và tiếng…"
             self.on_update(job)
-            self._merge(tmp_v if not audio_only else None, tmp_a if st["audio"] else None, out)
-            for t in (tmp_v, tmp_a):
-                if os.path.exists(t):
-                    os.remove(t)
+            self._merge(video, audio, out)
+        for t in job.temps:
+            if os.path.exists(t):
+                os.remove(t)
         if job.cover and meta.get("pic"):
             try:
                 with open(base + ".jpg", "wb") as f:
@@ -808,7 +882,7 @@ class Downloader:
             note = self._save_subs(job, bvid, cid, base)
         job.file, job.state, job.pct, job.temps = out, "done", 100.0, []
         job.info = f"Xong · {os.path.basename(out)}" + \
-            (f" · {st['height']}p" if st.get("height") and not audio_only else "") + note
+            (f" · {height}p" if height else "") + note
 
     def _merge(self, video: str | None, audio: str | None, out: str):
         import subprocess

@@ -166,6 +166,7 @@ class Look:
     sharpen: int = 0             # làm nét 0..100
     logo: str = ""               # ảnh logo .png
     logo_pos: str = "tr"         # tl tr bl br
+    logo_cover_y: float = 88.0
     logo_size: int = 12          # % chiều ngang khung
     logo_opacity: int = 90
     fade: float = 0.0            # mờ dần đầu/cuối (giây)
@@ -254,6 +255,9 @@ def look_post(cur: str, info: dict, look: Look | None, parts: list, logo_idx: in
         m = max(8, int(fw * 0.025))
         x = {"tl": f"{m}", "bl": f"{m}"}.get(look.logo_pos, f"W-w-{m}")
         y = {"tl": f"{m}", "tr": f"{m}"}.get(look.logo_pos, f"H-h-{m}")
+        if look.logo_pos == "cover":
+            x = "(W-w)/2"
+            y = f"'clip(H*{look.logo_cover_y / 100:.5f}-h/2,0,max(0,H-h))'"
         parts.append(f"[{logo_idx}:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa={look.logo_opacity / 100:.2f}[lg]")
         parts.append(f"{cur}[lg]overlay={x}:{y}[lgo]")
         cur = "[lgo]"

@@ -289,6 +289,57 @@ def cmd_check(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     return rep
 
 
+def cmd_social_clip(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    from types import SimpleNamespace
+    from tempfile import TemporaryDirectory
+    from .render import PreviewCancelled, probe
+    from .social_clip import choose_clip, export_clip
+
+    if not Path(a.video).is_file() or not 1 <= a.length <= 900:
+        raise Failed("Cần MP4 đã xuất và thời lượng clip từ 1 đến 900 giây.", EXIT_USAGE)
+    start, choices = a.start, []
+    if start is None:
+        if not a.sub or not Path(a.sub).is_file():
+            raise Failed("Cần phụ đề Việt để tìm đoạn hay. Bạn cũng có thể nhập mốc thủ công.", EXIT_USAGE)
+        with TemporaryDirectory() as temp:
+            prompt = Path(temp) / "prompt.txt"
+
+            def ask(text):
+                prompt.write_text(text, encoding="utf-8")
+                params = SimpleNamespace(user_file=str(prompt), system_file=None, timeout=60)
+                return cmd_ask(params, out, stop, cfg, failed)["text"]
+
+            choices = choose_clip(a.sub, probe(a.video)["duration"], a.length, ask)
+            start = choices[0]["start"]
+    stop.check()
+    try:
+        result = export_clip(a.video, a.out, start, a.length, stop.event)
+    except PreviewCancelled:
+        stop.check()
+        raise
+    return {**result, "choices": choices}
+
+
+def cmd_dub(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
+    import asyncio
+
+    try:
+        import edge_tts
+    except ImportError as e:
+        raise Failed("Chưa cài edge-tts cho Python của engine. Chạy python -m pip install edge-tts.", EXIT_CONFIG) from e
+    from .online_voice import make_dub
+
+    if not -50 <= a.rate <= 50 or not 0 <= a.original_volume <= 100:
+        raise Failed("Tốc độ phải từ -50 đến 50, âm lượng gốc từ 0 đến 100.", EXIT_USAGE)
+    for path in (a.video, a.sub):
+        if not Path(path).is_file():
+            raise Failed(f"Không thấy file: {path}", EXIT_USAGE)
+        if Path(a.out).resolve() == Path(path).resolve():
+            raise Failed("File tiếng lồng phải khác file đầu vào.", EXIT_USAGE)
+    return asyncio.run(make_dub(a.video, a.sub, a.out, voice=a.voice, rate=a.rate,
+                                original_volume=a.original_volume, stop=stop.check, progress=out.progress, tts=edge_tts))
+
+
 def cmd_render(a, out: _Out, stop: Stop, cfg: dict, failed: list) -> dict:
     from . import srt
     from .render import Exporter
@@ -653,8 +704,23 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("video")
     p.add_argument("--sub", default=None, help="file .vi.srt để in phụ đề vào ảnh 'sau'")
     p.add_argument("--overrides", default=None)
-    p.add_argument("--at", default="", help="các giây cần chụp, vd 30,95 (mặc định 25% và 60% thời lượng)")
+    p.add_argument("--at", default="", help="các giây cần chụp, vd 30,95 (mặc định 25%% và 60%% thời lượng)")
     p.add_argument("--out", required=True, help="thư mục lưu ảnh")
+
+    p = sub.add_parser("social-clip", help="xuất bản dọc từ MP4 đã dựng")
+    p.add_argument("video")
+    p.add_argument("--sub")
+    p.add_argument("--out", required=True)
+    p.add_argument("--start", type=float, help="giây bắt đầu; để trống để AI chọn")
+    p.add_argument("--length", type=float, default=600)
+
+    p = sub.add_parser("dub", help="tạo giọng Việt online theo phụ đề và trộn tiếng gốc")
+    p.add_argument("video")
+    p.add_argument("sub")
+    p.add_argument("--out", required=True)
+    p.add_argument("--voice", default="vi-VN-HoaiMyNeural")
+    p.add_argument("--rate", type=int, default=12)
+    p.add_argument("--original-volume", type=int, default=15)
 
     p = sub.add_parser("capcut-pack", help="gói kéo-thả vào CapCut: phụ đề, video đã che, nhạc nền, giọng đọc")
     p.add_argument("video")
@@ -708,7 +774,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"info": cmd_info, "episodes": cmd_episodes, "download": cmd_download, "translate": cmd_translate,
-            "check": cmd_check, "render": cmd_render, "detect-logo": cmd_detect_logo, "preview": cmd_preview,
+            "check": cmd_check, "render": cmd_render, "dub": cmd_dub, "social-clip": cmd_social_clip,
+            "detect-logo": cmd_detect_logo, "preview": cmd_preview,
             "capcut-pack": cmd_capcut_pack, "suggest": cmd_suggest, "cut": cmd_cut, "ask": cmd_ask,
             "ai-keys": cmd_ai_keys, "ai-key-add": cmd_ai_key_add, "ai-key-set": cmd_ai_key_set,
             "ai-key-test": cmd_ai_key_test}

@@ -11,8 +11,8 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtCore import QObject, QSaveFile, QThread, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (
     QSizePolicy,
     QCheckBox, QComboBox, QDialog, QMenu, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -24,7 +24,7 @@ from . import theme
 from .sources import SITES, extract, search_url
 from .bilibili import (
     BROWSE_CATS, BROWSE_MODES, DURATIONS, ORDERS, QUALITIES, Bili, BiliError, DownloadJob, Downloader, Part, Video, fmt_count,
-    remove_temps,
+    _safe_name, remove_temps,
 )
 from .bili_dialogs import LoginDialog, SubtitleDialog
 
@@ -75,6 +75,7 @@ class _Bus(QObject):
     image = Signal(str, bytes)
     job = Signal(object)
     thumb = Signal(object, bytes)      # (mã dòng tải, ảnh bìa)
+    cover = Signal(str, str, bytes, str)  # (tên, thư mục, dữ liệu gốc, lỗi)
 
 
 # ====================================================================== thẻ video
@@ -186,6 +187,7 @@ class JobRow(QFrame):
     pause = Signal(object)
     resume = Signal(object)
     remove = Signal(object)
+    cover = Signal(object)
     TEXT_W = 232
 
     def __init__(self, job: DownloadJob):
@@ -222,7 +224,14 @@ class JobRow(QFrame):
             crow.addWidget(b)
         crow.addStretch(1); crow.addWidget(self.btn_remove)
         v.addLayout(trow); v.addWidget(self.bar); v.addWidget(self.lb_info); v.addLayout(crow)
-        h.addWidget(self.thumb, 0, Qt.AlignTop); h.addLayout(v, 1)
+        thumb_col = QVBoxLayout(); thumb_col.setSpacing(2)
+        thumb_col.addWidget(self.thumb)
+        png = _btn("PNG", "link", "Lưu ảnh bìa gốc thành PNG ngay cả khi video đang tải")
+        png.setVisible(bool(job.thumb_url))
+        png.clicked.connect(lambda: self.cover.emit(job))
+        thumb_col.addWidget(png)
+        thumb_col.addStretch()
+        h.addLayout(thumb_col); h.addLayout(v, 1)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
         self.refresh()
@@ -468,8 +477,10 @@ class SearchPage(QWidget):
         self.ed_link.setPlaceholderText("Dán link hoặc cả đoạn chữ chia sẻ: Bilibili, Douyin, Tây Qua, Weibo, Tiểu Hồng Thư, AcFun…")
         self.btn_link = _btn("⬇  Tải link này", "ghost")
         self.btn_link_sub = _btn("📝 Lấy phụ đề", "ghost", "Lấy phụ đề có sẵn của link Bilibili (SRT, VTT, TXT, JSON)")
+        self.btn_link_cover = _btn("Ảnh bìa PNG", "ghost", "Lưu riêng ảnh bìa của link Bilibili")
         r0 = QHBoxLayout(); r0.setSpacing(8); r0.addWidget(self.ed_link, 1); r0.addWidget(self.btn_link)
         r0.addWidget(self.btn_link_sub)
+        r0.addWidget(self.btn_link_cover)
         self.cb_bmode = QComboBox(); self.cb_bmode.addItems(BROWSE_MODES)
         self.cb_bmode.setToolTip("Thịnh hành: video hot toàn Bilibili hôm nay\n"
                                  "Bảng xếp hạng: top 100 trong 3 ngày của mục đã chọn\n"
@@ -577,6 +588,8 @@ class SearchPage(QWidget):
         self.btn_vi.clicked.connect(self._vi_to_zh)
         self.btn_link.clicked.connect(self._from_link)
         self.btn_link_sub.clicked.connect(self._subs_from_link)
+        self.btn_link_cover.clicked.connect(self._cover_from_link)
+        self.bus.cover.connect(self._on_cover)
         self.btn_acc.clicked.connect(self._account_clicked)
         self.chk_subs.toggled.connect(lambda _=False: self._store())
         self.cb_site.currentTextChanged.connect(self._on_site)
@@ -938,6 +951,67 @@ class SearchPage(QWidget):
         self._store()
 
     # ------------------------------------------------------------ phụ đề & đăng nhập
+    def _cover_from_link(self):
+        text = self.ed_link.text().strip()
+        if not text:
+            self.lb_count.setText("Dán link Bilibili để lấy ảnh bìa PNG.")
+            return
+        try:
+            url, site = extract(text)
+            if site != "Bilibili":
+                raise ValueError("Tải ảnh bìa PNG hỗ trợ link Bilibili.")
+        except ValueError as e:
+            self.lb_count.setText(f"✖ {e}")
+            return
+        folder = self.ed_out.text().strip() or str(Path.home() / "Videos" / "Bilibili")
+        self._request_cover(folder, url=url)
+
+    def _request_cover(self, folder, *, url="", title="", picture=""):
+        if not self.btn_link_cover.isEnabled():
+            return
+        self.btn_link_cover.setEnabled(False)
+        self.lb_count.setText("Đang lấy ảnh bìa gốc…")
+
+        def work():
+            try:
+                name, image_url = title, picture
+                if url:
+                    bvid, _ = self.bili.resolve(url)
+                    meta = self.bili.video_meta(bvid)
+                    name, image_url = f"{meta.get('title') or bvid} [{bvid}]", meta.get("pic")
+                if not image_url:
+                    raise BiliError("Video không có ảnh bìa.")
+                data = self.bili.image(image_url, original=True)
+                self.bus.cover.emit(name, folder, data, "")
+            except Exception as e:  # noqa: BLE001
+                self.bus.cover.emit("", folder, b"", str(e) or "Không lấy được ảnh bìa.")
+
+        self._img_pool.submit(work)
+
+    def _on_cover(self, title, folder, data, err):
+        self.btn_link_cover.setEnabled(True)
+        image = QImage.fromData(data)
+        if err or image.isNull():
+            self.lb_count.setText(f"✖ {err or 'Ảnh bìa tải về không đọc được.'}")
+            return
+        default_dir = Path(folder)
+        if not default_dir.is_dir():
+            default_dir = Path.home()
+        path, _ = QFileDialog.getSaveFileName(self, "Lưu ảnh bìa PNG",
+                                              str(default_dir / f"{_safe_name(title) or 'Anh bia'}.png"),
+                                              "Ảnh PNG (*.png)")
+        if not path:
+            self.lb_count.setText("Đã hủy lưu ảnh bìa.")
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        output = QSaveFile(path)
+        if not output.open(QSaveFile.OpenModeFlag.WriteOnly) or not image.save(output, "PNG") or not output.commit():
+            self.lb_count.setText(f"✖ Không lưu được ảnh PNG: {output.errorString()}")
+            return
+        self.lb_count.setText(f"✔ Đã lưu ảnh bìa: {Path(path).name}")
+        self.main_log(f"✔ Đã lưu ảnh bìa PNG: {path}")
+
     def _subs_from_link(self):
         text = self.ed_link.text().strip()
         if not text:
@@ -1042,6 +1116,7 @@ class SearchPage(QWidget):
         row.pause.connect(self.dthread.pause)
         row.resume.connect(self.dthread.resume)
         row.remove.connect(self.dthread.remove)
+        row.cover.connect(lambda j: self._request_cover(j.out_dir, title=j.title, picture=j.thumb_url))
         if job.thumb_url:
             self._img_pool.submit(self._load_thumb, id(job), job.thumb_url)
         self.rows[id(job)] = row
